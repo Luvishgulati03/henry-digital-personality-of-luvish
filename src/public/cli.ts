@@ -59,7 +59,7 @@ export function isProblem(entry: Entry): boolean {
 export function formatEntry(entry: Entry): string {
   const time = clock(entry.ts);
   if (entry.kind === "tunnel") {
-    const extra = [entry.reason ? `(${String(entry.reason)})` : "", entry.downMs !== undefined ? `down ${ms(entry.downMs)}` : "", entry.restarts ? `restarts ${String(entry.restarts)}` : ""].filter(Boolean).join(" ");
+    const extra = [entry.reason ? `(${String(entry.reason)})` : "", entry.connections !== undefined ? `connections ${String(entry.connections)}` : "", entry.downMs !== undefined ? `down ${ms(entry.downMs)}` : "", entry.restarts ? `restarts ${String(entry.restarts)}` : ""].filter(Boolean).join(" ");
     return `${time}  tunnel ${String(entry.event ?? "?")}${extra ? ` ${extra}` : ""}`;
   }
   if (entry.kind !== "request") return `${time}  ${String(entry.kind ?? "?")} ${JSON.stringify(entry)}`;
@@ -173,6 +173,20 @@ async function statusCommand(config: Pick<HenryConfig, "dataDir" | "port">, deps
   } catch { health = undefined; }
   out(`Dashboard (127.0.0.1:${config.port}): ${health?.ok ? "running" : "not reachable"}`);
   out(`Public link: ${health?.ok ? (health.remote?.active ? "UP (tunnel connected)" : "DOWN (tunnel not connected; start with henry start --public)") : "unknown (dashboard not running)"}`);
+  if (health?.ok) {
+    // Connection detail is owner-only: /api/status is admin-gated (the local-admin bypass lets
+    // this loopback call through by default); /api/health never carries it.
+    let tunnel: { readyConnections?: unknown; lastReadyAt?: unknown; restarts?: unknown } | undefined;
+    try {
+      const response = await deps.fetcher(`http://127.0.0.1:${config.port}/api/status`, { signal: AbortSignal.timeout(2_000), redirect: "error" });
+      tunnel = response.ok ? (await response.json() as { tunnel?: typeof tunnel }).tunnel : undefined;
+    } catch { tunnel = undefined; }
+    if (tunnel) {
+      const connections = num(tunnel.readyConnections);
+      const lastReady = typeof tunnel.lastReadyAt === "string" ? tunnel.lastReadyAt : undefined;
+      out(`Tunnel connections: ${connections ?? "unknown"}; last ready: ${lastReady ? `${clock(lastReady)} (${ms(at - Date.parse(lastReady))} ago)` : "never"}; restarts: ${num(tunnel.restarts) ?? 0}`);
+    }
+  }
 
   const entries = readLogEntries(path.join(logsDir(config.dataDir), PUBLIC_LOG_FILE));
   const lastTunnel = [...entries].reverse().find((entry) => entry.kind === "tunnel");

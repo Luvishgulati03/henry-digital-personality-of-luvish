@@ -82,11 +82,15 @@ test("henry public status: dashboard/tunnel health, pack, visitors now, last tur
     { ts: at(2), kind: "request", method: "GET", path: "/", status: 200, owner: true, visitor: "owner" },
   ]);
   const lines: string[] = [];
-  const fetcher = (async () => new Response(JSON.stringify({ ok: true, remote: { active: true } }), { status: 200 })) as typeof fetch;
+  // /api/health carries only the boolean; the connection detail comes from the admin-only /api/status.
+  const fetcher = (async (url: string | URL) => String(url).endsWith("/api/status")
+    ? new Response(JSON.stringify({ tunnel: { mode: "cloudflare", active: true, readyConnections: 4, lastReadyAt: at(0.25), restarts: 2 } }), { status: 200 })
+    : new Response(JSON.stringify({ ok: true, remote: { active: true } }), { status: 200 })) as typeof fetch;
   assert.equal(await runPublicOpsCommand({ dataDir, port: 1 }, "status", [], { out: (line) => lines.push(line), fetcher, now: () => now }), true);
   const text = lines.join("\n");
   assert.match(text, /Dashboard \(127\.0\.0\.1:1\): running/);
   assert.match(text, /Public link: UP/);
+  assert.match(text, /Tunnel connections: 4; last ready: \d\d:\d\d:\d\d \(15\.0s ago\); restarts: 2/);
   assert.match(text, /Last tunnel event: .*tunnel reconnected down 60\.0s/);
   assert.match(text, /Published pack: 1 file, 8B/);
   assert.match(text, /Visitors in the last 15 minutes: 2/, "owner requests are not visitors");

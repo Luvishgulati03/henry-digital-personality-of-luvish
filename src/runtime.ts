@@ -595,7 +595,15 @@ export class HenryRuntime {
       // failover layer's ledger (providers/limits.ts), surfaced for :status and the page.
       providers: limitState(),
       fallback: readFallbackPolicy(this.config.settingsPath).fallback,
+      // Owner-only detail for `henry public status` (/api/status is admin-gated; /api/health
+      // exposes only remote.active). Absent when this process never started a tunnel.
+      ...(this.tunnelStarted && this._tunnel ? { tunnel: this.tunnelSummary() } : {}),
     };
+  }
+
+  private tunnelSummary(): Record<string, unknown> {
+    const status = this.tunnel.status();
+    return { mode: status.mode, active: status.active, readyConnections: status.readyConnections, lastReadyAt: status.lastReadyAt, restarts: status.restarts };
   }
 
   private closing?: Promise<void>;

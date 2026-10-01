@@ -54,7 +54,7 @@ export function packDir(root: string): string {
   return path.join(root, "data", "public-pack", "published");
 }
 
-export async function publicHarness(options: { pack?: boolean; mode?: Partial<PublicModeConfig>; now?: () => number; ttsDelayMs?: number; ttsAudioMs?: number } = {}): Promise<PublicHarness> {
+export async function publicHarness(options: { pack?: boolean; mode?: Partial<PublicModeConfig>; now?: () => number; ttsDelayMs?: number; ttsAudioMs?: number; tunnel?: unknown } = {}): Promise<PublicHarness> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "henry-public-e2e-"));
   fs.cpSync(path.join(process.cwd(), "workflows"), path.join(root, "workflows"), { recursive: true });
   process.env.HENRY_PUBLIC_ORIGIN = PUBLIC_ORIGIN;
@@ -108,6 +108,9 @@ export async function publicHarness(options: { pack?: boolean; mode?: Partial<Pu
   const mode: PublicModeConfig = { ...publicModeConfig(runtime.config, {}), ...options.mode };
   let sweep: () => Promise<number> = async () => 0;
   const log = new PublicLog(runtime.config.dataDir, { key: Buffer.alloc(32, 7) });
+  // A test tunnel (e.g. a TunnelManager over a fake cloudflared) replaces the runtime's before the
+  // dashboard subscribes to its transitions.
+  if (options.tunnel) Object.defineProperty(runtime, "tunnel", { value: options.tunnel, configurable: true });
   const server = startDashboard(runtime, {
     voice,
     publicLog: log,

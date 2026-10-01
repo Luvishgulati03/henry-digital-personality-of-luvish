@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { TunnelManager, tunnelModeFromEnv, type TunnelActivity } from "./tunnel.ts";
+import { TunnelManager, tunnelModeFromEnv, type TunnelActivity, type TunnelDeps } from "./tunnel.ts";
 import { publicPackDir } from "../public/config.ts";
 import { publishedPackProblem } from "../public/pack.ts";
 
@@ -34,7 +34,7 @@ export function resolveCloudflaredPath(env: NodeJS.ProcessEnv = process.env): st
   return CLOUDFLARED_FALLBACKS.find(executable) ?? "cloudflared";
 }
 
-export function createTunnelFromEnv(options: { port: number; dataDir: string; activity: TunnelActivity }, env: NodeJS.ProcessEnv = process.env): TunnelManager {
+export function createTunnelFromEnv(options: { port: number; dataDir: string; activity: TunnelActivity; deps?: Partial<TunnelDeps> }, env: NodeJS.ProcessEnv = process.env): TunnelManager {
   return new TunnelManager({
     mode: tunnelModeFromEnv(env.HENRY_TUNNEL),
     port: Number(env.HENRY_TUNNEL_PORT) || options.port,
@@ -47,5 +47,7 @@ export function createTunnelFromEnv(options: { port: number; dataDir: string; ac
       ? executable(binary)
       : (env.PATH || "").split(path.delimiter).filter(Boolean).some((dir) => executable(path.join(dir, binary))),
     preflight: () => publishedPackProblem(publicPackDir(options.dataDir)),
+    // Tests only: small readiness thresholds, a clock seam. Production passes nothing.
+    ...options.deps,
   });
 }
