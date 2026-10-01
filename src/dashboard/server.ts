@@ -331,18 +331,22 @@ function watchTunnelForLog(runtime: HenryRuntime, log: PublicLog): () => void {
   try { tunnel = runtime.tunnel; } catch { return () => undefined; }
   let wasActive = tunnel.active;
   let lostAt: number | undefined;
-  const handler = ({ kind, status }: TunnelStatusEvent): void => {
+  const handler = ({ kind, status, reason: cause }: TunnelStatusEvent): void => {
     if (kind === "remote.started" && status.active) {
       const downMs = lostAt !== undefined ? Date.now() - lostAt : undefined;
-      log.event("tunnel", { event: downMs !== undefined ? "reconnected" : "connected", restarts: status.restarts, ...(downMs !== undefined ? { downMs } : {}) });
-      if (downMs !== undefined) void runtime.activity.record("public.tunnel", "Public link reconnected", { public: true, downMs, restarts: status.restarts }).catch(() => undefined);
+      const connections = status.readyConnections !== undefined ? { connections: status.readyConnections } : {};
+      log.event("tunnel", { event: downMs !== undefined ? "reconnected" : "connected", restarts: status.restarts, ...connections, ...(downMs !== undefined ? { downMs } : {}) });
+      if (downMs !== undefined) void runtime.activity.record("public.tunnel", "Public link reconnected", { public: true, downMs, restarts: status.restarts, ...connections }).catch(() => undefined);
       lostAt = undefined;
     } else if (kind === "remote.failed") {
-      const reason = (status.lastError ?? "unknown").slice(0, 200);
-      log.event("tunnel", { event: wasActive ? "lost" : "failed", restarts: status.restarts, reason });
+      // `reason` is the machine-readable cause (no-connections | metrics-unreachable |
+      // wake-from-sleep | exited) when the tunnel gives one, else the error text; `detail` the text.
+      const detail = (status.lastError ?? "unknown").slice(0, 200);
+      const reason = cause ?? detail;
+      log.event("tunnel", { event: wasActive ? "lost" : "failed", restarts: status.restarts, reason, ...(cause ? { detail } : {}) });
       if (wasActive) {
         lostAt = Date.now();
-        void runtime.activity.record("public.tunnel", "Public link lost", { public: true, reason, restarts: status.restarts }).catch(() => undefined);
+        void runtime.activity.record("public.tunnel", "Public link lost", { public: true, reason, ...(cause ? { detail } : {}), restarts: status.restarts }).catch(() => undefined);
       }
     } else if (kind === "remote.stopped") {
       log.event("tunnel", { event: "stopped" });
@@ -401,8 +405,10 @@ export function parseHealthCorsOrigins(value: string | undefined): Set<string> {
 
 /**
  * GET /api/health, identical for the owner's loopback dashboard and the tunnel. Unauthenticated on
- * purpose. `remote.active` is the ONLY tunnel signal here (no URL, mode, or error text), so
- * `henry start --public` can poll it and the owner's portfolio can show an online pill.
+ * purpose. `remote.active` is the ONLY tunnel signal here (no URL, mode, error text, or connection
+ * count), so `henry start --public` can poll it and the owner's portfolio can show an online pill.
+ * It is cloudflared's real readiness (/ready reports connections), not merely "the process is
+ * alive" (src/remote/tunnel.ts).
  */
 function writeHealth(request: http.IncomingMessage, response: http.ServerResponse, runtime: HenryRuntime): void {
   let remoteActive = false;

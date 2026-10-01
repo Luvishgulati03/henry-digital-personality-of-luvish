@@ -39,6 +39,33 @@ process only, waits for `/api/health` to report `remote.active`, and keeps the M
 awake with `caffeinate` while the link is online. Without `--public` the tunnel is
 forced off.
 
+### Readiness check and auto-recovery
+
+A running `cloudflared` is not the same as a working link: after the Mac sleeps,
+cloudflared can stay alive with zero connections to Cloudflare (visitors see error
+1033). So Henry runs it as
+
+```text
+cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:<free port> run --url http://127.0.0.1:<dashboard port> <tunnel name>
+```
+
+with a loopback metrics port Henry picks itself (never cloudflared's shared defaults
+20241-20245), and polls `GET http://127.0.0.1:<free port>/ready` every 10 seconds.
+
+- `remote.active` (in `/api/health`, and so `henry public status` and any "online"
+  pill) is true only while `/ready` reports at least one connection. A fresh
+  cloudflared gets 45 seconds to make its first connection.
+- If the link is not ready (no connections, or the metrics endpoint not answering) for
+  30 seconds in a row, Henry kills cloudflared and starts a new one.
+- If a poll fires more than 30 seconds later than scheduled, the Mac slept; Henry
+  restarts cloudflared right away instead of trusting the stale process.
+- Every restart, including one after cloudflared exits on its own, waits out an
+  exponential backoff (5 s doubling to a 60 s cap) and resets once the link is ready.
+- `public.log` gets a `tunnel` line `lost` with `reason` `no-connections`,
+  `metrics-unreachable`, `wake-from-sleep` or `exited`, and `reconnected` with the
+  downtime (`downMs`) and connection count; the activity journal records the same as
+  `public.tunnel`.
+
 ## What a visitor can reach
 
 Unauthenticated tunnel traffic can reach only this allowlist
@@ -174,8 +201,10 @@ versions and the SRI hash together.
   timestamped, rotated the same way.
 - `henry public logs [--follow] [--errors] [--start] [--json] [-n N]` prints either log;
   `--errors` keeps failures, refusals, guard blocks, page errors and tunnel drops.
-- `henry public status`: dashboard and tunnel up or down, the published pack, visitors in
-  the last 15 minutes, the last 10 turns' timings, and last-hour problem counts.
+- `henry public status`: dashboard and tunnel up or down, the tunnel's current
+  connection count, last-ready time and restart count (read from the admin-only
+  `/api/status`, never from `/api/health`), the published pack, visitors in the last 15
+  minutes, the last 10 turns' timings, and last-hour problem counts.
 - The activity journal adds `public.tunnel` (link lost / reconnected with downtime),
   `public.client` (page-reported errors), and samples refusals: the first of each kind
   per minute, with a count of the ones folded into it.

@@ -55,11 +55,17 @@ function config(extra: Partial<TunnelConfig> = {}): TunnelConfig {
   return { mode: "cloudflare", port: 7337, cloudflaredPath: "cloudflared", cloudflareTunnel: "henry", ...extra };
 }
 
+/** What the fake /ready answers for unit tests (the integration tests below use a real fake binary). */
+const READY = { ready: true, readyConnections: 4 };
+
 function deps(spawned: FakeChild[], extra: Partial<TunnelDeps> = {}): TunnelDeps {
   return {
     which: async () => true,
     sleep: instantSleep(),
     preflight: () => undefined,
+    freePort: async () => 45_678,
+    probe: async () => READY,
+    readiness: { intervalMs: 3_600_000 },
     spawn: (() => { const child = fakeChild(); spawned.push(child); return child; }) as unknown as TunnelDeps["spawn"],
     ...extra,
   };
@@ -94,17 +100,18 @@ test("refuses to start without a named tunnel, without cloudflared, or without a
   assert.ok(events.every((event) => event.kind === "remote.failed"));
 });
 
-test("runs `cloudflared tunnel --no-autoupdate run --url http://127.0.0.1:<port> <name>` with no shell", async () => {
+test("runs `cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:<free port> run --url http://127.0.0.1:<port> <name>` with no shell", async () => {
   const { activity } = fakeActivity();
   const calls: Array<{ cmd: string; args: string[]; options: unknown }> = [];
   const manager = new TunnelManager(config({ cloudflareTunnel: "henry-demo" }), activity, {
-    which: async () => true, sleep: instantSleep(),
+    which: async () => true, sleep: instantSleep(), freePort: async () => 45_678, probe: async () => READY,
     spawn: ((cmd: string, args: string[], options: unknown) => { calls.push({ cmd, args, options }); return fakeChild(); }) as unknown as TunnelDeps["spawn"],
   });
   await manager.start();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, "cloudflared");
-  assert.deepEqual(calls[0].args, ["tunnel", "--no-autoupdate", "run", "--url", "http://127.0.0.1:7337", "henry-demo"]);
+  assert.deepEqual(calls[0].args, ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:45678", "run", "--url", "http://127.0.0.1:7337", "henry-demo"]);
+  assert.equal(manager.metricsAddress, "127.0.0.1:45678");
   assert.deepEqual(calls[0].options, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
   await manager.stop();
 });
@@ -116,7 +123,9 @@ test("reports https://<HENRY_PUBLIC_HOST> once registered, never a hostname scra
   await manager.start();
   assert.equal(manager.status().url, undefined);
   spawned[0].stdout.emit("data", Buffer.from("INF Registered tunnel connection to https://attacker.example.net\n"));
-  assert.equal(manager.active, true);
+  await waitFor(() => manager.active);
+  assert.equal(manager.status().readyConnections, 4);
+  assert.ok(manager.status().lastReadyAt);
   assert.equal(manager.status().url, "https://henry.example.com");
   assert.equal(manager.status().public, true);
   assert.ok(events.some((event) => event.kind === "remote.started"));
@@ -126,6 +135,7 @@ test("reports https://<HENRY_PUBLIC_HOST> once registered, never a hostname scra
   const unnamed = new TunnelManager(config(), activity, deps(bare));
   await unnamed.start();
   bare[0].stdout.emit("data", Buffer.from("INF Registered tunnel connection to https://abc.trycloudflare.com\n"));
+  await waitFor(() => unnamed.active);
   assert.equal(unnamed.status().url, undefined, "no HENRY_PUBLIC_HOST: no URL is invented");
   await unnamed.stop();
 });
@@ -168,6 +178,7 @@ test("stop sends SIGTERM, records remote.stopped, and no restart follows", async
   const manager = new TunnelManager(config(), activity, deps(spawned));
   await manager.start();
   spawned[0].stdout.emit("data", Buffer.from("Registered tunnel connection\n"));
+  await waitFor(() => manager.active);
   await manager.stop();
   assert.equal(spawned[0].killCalls[0], "SIGTERM");
   assert.equal(manager.active, false);
@@ -238,6 +249,7 @@ test("announce: waits for the first transition, then prints one line per real ch
   spawned[0].emit("close", 1);
   await waitFor(() => spawned.length >= 2);
   spawned[1].stdout.emit("data", Buffer.from("Registered tunnel connection\n"));
+  await waitFor(() => manager.active);
   assert.deepEqual(lines.map((line) => line.text.split(":")[0]), ["Remote access lost", "Remote access reconnected"]);
   unsubscribe();
   await manager.stop();
