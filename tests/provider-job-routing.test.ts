@@ -6,6 +6,7 @@ import path from "node:path";
 import { ActivityLog } from "../src/activity.ts";
 import { loadConfig } from "../src/config.ts";
 import { AdmissionController } from "../src/orchestration/admission.ts";
+import { CLAUDE_GMAIL_SEND_FALLBACK } from "../src/providers/capabilities.ts";
 import { ProviderRunner, buildProviderArgs, resolveProviderRoute, type ProviderRunnerDeps } from "../src/providers/runner.ts";
 import type { ProviderEvent, ProviderName } from "../src/types.ts";
 
@@ -89,7 +90,8 @@ test("Claude is unaffected by Codex-only job role routing", async () => {
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, "claude");
-  assert.deepEqual(calls[0].args, ["-p", "--model", "opus", "review", "--dangerously-skip-permissions"]);
+  // Plus the Gmail delivery deny list every non-send Claude run carries (empty cache → fallback).
+  assert.deepEqual(calls[0].args, ["-p", "--model", "opus", "review", "--dangerously-skip-permissions", "--disallowedTools", CLAUDE_GMAIL_SEND_FALLBACK.join(",")]);
   const started = (await activity.list(10)).find((event) => event.kind === "run.started");
   assert.equal(started?.metadata?.tier, "t2");
   assert.equal(started?.metadata?.model, "opus");
