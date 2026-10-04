@@ -4,7 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  ProviderRunner, buildProviderArgs, claudeArgs, codexArgs, compactSchema, finalClaudeResult, finalCodexAgentMessage,
+  CLAUDE_DEFAULT_EFFORTS, CLAUDE_READ_ONLY_BASH, CLAUDE_READ_ONLY_BASH_DENY, CLAUDE_READ_ONLY_TOOLS, CLAUDE_WRITE_TOOLS,
+  ProviderRunner, buildProviderArgs, claudeArgs, claudeAssistantText, claudeTuningFromEnv, codexArgs, compactSchema,
+  finalClaudeResult, finalCodexAgentMessage,
 } from "../src/providers/runner.ts";
 import { ActivityLog } from "../src/activity.ts";
 import { AdmissionController } from "../src/orchestration/admission.ts";
@@ -52,55 +54,84 @@ function everyArgv(): Shape[] {
 // The builders, verbatim.
 // ---------------------------------------------------------------------------
 
-test("claude argv is the prompt then --dangerously-skip-permissions", () => {
-  // This is the argv Henry's brain has always spawned, and it is how Henry edits files on
-  // Luvish's machine.
-  assert.deepEqual(claudeArgs("do the thing"), ["-p", "do the thing", "--dangerously-skip-permissions"]);
+test("claude argv is the tier model and effort, the prompt, then --dangerously-skip-permissions", () => {
+  // This is the argv Henry's brain spawns, and it is how Henry edits files on Luvish's machine.
+  // No tier = t1: sonnet at medium effort, never the operator's own global Claude model.
+  assert.deepEqual(claudeArgs("do the thing"), ["-p", "--model", "sonnet", "--effort", "medium", "do the thing", "--dangerously-skip-permissions"]);
   assert.deepEqual(
     claudeArgs("p", { tier: "t2", model: "sonnet", session: { id: "abc", fresh: false } }),
-    ["-p", "--model", "opus", "--resume", "abc", "p", "--dangerously-skip-permissions"],
+    ["-p", "--model", "opus", "--effort", "high", "--resume", "abc", "p", "--dangerously-skip-permissions"],
   );
 });
 
-test("claude argv pins the model and session flags", () => {
-  assert.deepEqual(claudeArgs("p", { tier: "t0" }), ["-p", "--model", "haiku", "p", "--dangerously-skip-permissions"]);
-  assert.deepEqual(claudeArgs("p", { tier: "t2" }), ["-p", "--model", "opus", "p", "--dangerously-skip-permissions"]);
+test("claude argv pins the model, effort and session flags", () => {
+  assert.deepEqual(claudeArgs("p", { tier: "t0" }), ["-p", "--model", "haiku", "--effort", "low", "p", "--dangerously-skip-permissions"]);
+  assert.deepEqual(claudeArgs("p", { tier: "t2" }), ["-p", "--model", "opus", "--effort", "high", "p", "--dangerously-skip-permissions"]);
   assert.deepEqual(
     claudeArgs("p", { model: "sonnet", session: { id: "abc", fresh: true } }),
-    ["-p", "--model", "sonnet", "--session-id", "abc", "p", "--dangerously-skip-permissions"],
+    ["-p", "--model", "sonnet", "--effort", "medium", "--session-id", "abc", "p", "--dangerously-skip-permissions"],
   );
 });
 
 /**
  * Which model serves a tier is a DEPLOYMENT decision on both seats. Codex has always taken
- * its tier models from config; Claude's were literals, so moving the brain back to the Claude
- * seat would have meant editing code. These pin the symmetry — and that the defaults still
- * reproduce the long-standing haiku/opus behaviour when a deployment names nothing.
+ * its tier models from config; Claude's are parameters too, so moving the brain to the Claude
+ * seat is a config change. Unset, t0 → haiku, t1 → sonnet, t2 → opus.
  */
-test("claude tier models come from config, defaulting to the historical haiku/opus", () => {
+test("claude tier models come from config, defaulting to haiku/sonnet/opus", () => {
   assert.deepEqual(
     claudeArgs("p", { tier: "t0", t0Model: "haiku-4-5" }),
-    ["-p", "--model", "haiku-4-5", "p", "--dangerously-skip-permissions"],
+    ["-p", "--model", "haiku-4-5", "--effort", "low", "p", "--dangerously-skip-permissions"],
   );
   assert.deepEqual(
     claudeArgs("p", { tier: "t2", t2Model: "opus-4-8" }),
-    ["-p", "--model", "opus-4-8", "p", "--dangerously-skip-permissions"],
+    ["-p", "--model", "opus-4-8", "--effort", "high", "p", "--dangerously-skip-permissions"],
   );
-  // Unset → exactly what Henry spawned before the tier models became configurable.
-  assert.deepEqual(claudeArgs("p", { tier: "t0" }), ["-p", "--model", "haiku", "p", "--dangerously-skip-permissions"]);
-  assert.deepEqual(claudeArgs("p", { tier: "t2" }), ["-p", "--model", "opus", "p", "--dangerously-skip-permissions"]);
-  // A t2 override must not bleed into t0, and a t1 turn still defers to the CLI default.
+  // A t2 override must not bleed into t0, and a t1 turn gets the explicit t1 default.
   assert.deepEqual(
     claudeArgs("p", { tier: "t0", t0Model: "haiku-4-5", t2Model: "opus-4-8" }),
-    ["-p", "--model", "haiku-4-5", "p", "--dangerously-skip-permissions"],
+    ["-p", "--model", "haiku-4-5", "--effort", "low", "p", "--dangerously-skip-permissions"],
   );
-  assert.deepEqual(claudeArgs("p", { t0Model: "haiku-4-5", t2Model: "opus-4-8" }), ["-p", "p", "--dangerously-skip-permissions"]);
+  assert.deepEqual(
+    claudeArgs("p", { t0Model: "haiku-4-5", t2Model: "opus-4-8" }),
+    ["-p", "--model", "sonnet", "--effort", "medium", "p", "--dangerously-skip-permissions"],
+  );
+  assert.deepEqual(claudeArgs("p", { tier: "t1", model: "opus" }).slice(0, 5), ["-p", "--model", "opus", "--effort", "medium"]);
 });
 
-test("buildProviderArgs carries the claude tier models through", () => {
+test("claude effort follows the tier and per-tier overrides, mirroring Codex's forced reasoning", () => {
+  const effortOf = (args: string[]): string => args[args.indexOf("--effort") + 1];
+  assert.deepEqual(TIERS.map((tier) => effortOf(claudeArgs("p", { tier }))), ["medium", "low", "medium", "high"]);
+  const efforts = { t0: "medium", t1: "low", t2: "max" } as const;
+  assert.deepEqual(TIERS.map((tier) => effortOf(claudeArgs("p", { tier, efforts }))), ["low", "medium", "low", "max"]);
+  // A partial override leaves the other tiers on their defaults.
+  assert.equal(effortOf(claudeArgs("p", { tier: "t2", efforts: { t1: "low" } })), "high");
+  // Every argv either builder produces carries exactly one --effort, before the prompt.
+  for (const { provider, args, label } of everyArgv()) {
+    if (provider !== "claude") continue;
+    assert.equal(args.filter((arg) => arg === "--effort").length, 1, label);
+    assert.ok(args.indexOf("--effort") < args.indexOf("hello"), `${label}: effort precedes the prompt`);
+  }
+});
+
+test("claudeTuningFromEnv reads per-tier efforts and role models, ignoring unknown efforts", () => {
+  assert.deepEqual(claudeTuningFromEnv({}), {
+    efforts: {}, claudeResumeTailorModel: undefined, claudeApplicationReviewModel: undefined, claudeApplicationManagerModel: undefined,
+  });
+  const tuning = claudeTuningFromEnv({
+    HENRY_CLAUDE_EFFORT: "Low", HENRY_CLAUDE_T0_EFFORT: "turbo", HENRY_CLAUDE_T2_EFFORT: "xhigh",
+    HENRY_CLAUDE_RESUME_TAILOR_MODEL: "opus", HENRY_CLAUDE_APPLICATION_MANAGER_MODEL: " ",
+  });
+  assert.deepEqual(tuning.efforts, { t1: "low", t2: "xhigh" }, "an unknown effort never reaches the CLI");
+  assert.equal(tuning.claudeResumeTailorModel, "opus");
+  assert.equal(tuning.claudeApplicationManagerModel, undefined, "blank is unset");
+  assert.deepEqual(CLAUDE_DEFAULT_EFFORTS, { t0: "low", t1: "medium", t2: "high" });
+});
+
+test("buildProviderArgs carries the claude tier models and efforts through", () => {
   assert.deepEqual(
-    buildProviderArgs("claude", "p", { readOnly: false, tier: "t2", claudeT0Model: "haiku-4-5", claudeT2Model: "opus-4-8" }),
-    ["-p", "--model", "opus-4-8", "p", "--dangerously-skip-permissions"],
+    buildProviderArgs("claude", "p", { readOnly: false, tier: "t2", claudeT0Model: "haiku-4-5", claudeT2Model: "opus-4-8", claudeEfforts: { t2: "max" } }),
+    ["-p", "--model", "opus-4-8", "--effort", "max", "p", "--dangerously-skip-permissions"],
   );
   // The codex seat is unaffected by claude's tier config.
   assert.ok(!buildProviderArgs("codex", "p", { readOnly: false, tier: "t2", claudeT2Model: "opus-4-8" }).includes("opus-4-8"));
@@ -148,20 +179,60 @@ test("structured Codex runs select the final agent message instead of commentary
   assert.equal(finalCodexAgentMessage([event("Searching Gmail..."), event('{"matches":[]}')]), '{"matches":[]}');
 });
 
+const READ_ALLOW = [...CLAUDE_READ_ONLY_TOOLS, ...CLAUDE_READ_ONLY_BASH].join(",");
+const READ_DENY = [...CLAUDE_WRITE_TOOLS, ...CLAUDE_READ_ONLY_BASH_DENY].join(",");
+
 test("claude structured and connector runs stream JSON with the schema and exact tool lists", () => {
   assert.deepEqual(
     claudeArgs("p", { readOnly: true, jsonSchema: '{"type":"object"}', allowedTools: ["mcp__g__search"], disallowedTools: ["mcp__g__send"] }),
     [
-      "-p", "p", "--verbose", "--output-format", "stream-json", "--json-schema", '{"type":"object"}',
+      "-p", "--model", "sonnet", "--effort", "medium", "p", "--verbose", "--output-format", "stream-json", "--json-schema", '{"type":"object"}',
       "--permission-mode", "dontAsk",
-      "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch,mcp__g__search",
-      "--disallowedTools", "Bash,Edit,Write,NotebookEdit,mcp__g__send",
+      "--allowedTools", `${READ_ALLOW},mcp__g__search`,
+      "--disallowedTools", `${READ_DENY},mcp__g__send`,
     ],
   );
   assert.deepEqual(
     claudeArgs("p", { streamJson: true, disallowedTools: ["mcp__g__send"] }),
-    ["-p", "p", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions", "--disallowedTools", "mcp__g__send"],
+    ["-p", "--model", "sonnet", "--effort", "medium", "p", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions", "--disallowedTools", "mcp__g__send"],
   );
+});
+
+test("claude partial messages ride only on stream-json", () => {
+  assert.deepEqual(
+    claudeArgs("p", { streamJson: true, includePartialMessages: true }).slice(5),
+    ["p", "--verbose", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions"],
+  );
+  // Without stream-json the CLI rejects the flag, so the builder never emits it.
+  assert.ok(!claudeArgs("p", { includePartialMessages: true }).includes("--include-partial-messages"));
+});
+
+test("claude lean and mcpConfigPath trim startup without touching permissions", () => {
+  assert.deepEqual(
+    claudeArgs("p", { streamJson: true, lean: true }).slice(5),
+    ["p", "--verbose", "--output-format", "stream-json", "--strict-mcp-config", "--setting-sources", "project,local", "--dangerously-skip-permissions"],
+  );
+  // An explicit MCP config loads exactly that file; the strict flag also ends the variadic list.
+  assert.deepEqual(
+    claudeArgs("p", { streamJson: true, mcpConfigPath: "/tmp/gmail.mcp.json" }).slice(5),
+    ["p", "--verbose", "--output-format", "stream-json", "--mcp-config", "/tmp/gmail.mcp.json", "--strict-mcp-config", "--dangerously-skip-permissions"],
+  );
+  const both = claudeArgs("p", { readOnly: true, lean: true, mcpConfigPath: "/tmp/gmail.mcp.json" });
+  assert.equal(both.filter((arg) => arg === "--strict-mcp-config").length, 1);
+  assert.equal(both[both.indexOf("--permission-mode") + 1], "dontAsk", "lean never changes the read-only rail");
+});
+
+test("the read-only shell allowlist is narrow: reads only, and the git --output write hole is denied", () => {
+  for (const rule of CLAUDE_READ_ONLY_BASH) {
+    assert.match(rule, /^Bash\(.+\)$/, rule);
+    assert.doesNotMatch(rule, /\b(?:rm|mv|cp|touch|tee|curl|wget|push|commit|checkout|reset|add|send|approve approve|remember|execute|install)\b/, `${rule}: nothing that writes or sends`);
+  }
+  assert.ok(CLAUDE_READ_ONLY_BASH.includes("Bash(git status:*)"));
+  assert.ok(CLAUDE_READ_ONLY_BASH.includes("Bash(npx tsx src/cli.ts memory search:*)"));
+  assert.ok(CLAUDE_READ_ONLY_BASH.includes("Bash(henry remind list:*)"));
+  assert.ok(!CLAUDE_READ_ONLY_BASH.some((rule) => /^Bash\(git branch:/.test(rule)), "git branch:* would allow -D");
+  for (const command of ["log", "diff", "show"]) assert.ok(CLAUDE_READ_ONLY_BASH_DENY.includes(`Bash(git ${command} *--output*)`), command);
+  assert.ok(!CLAUDE_WRITE_TOOLS.includes("Bash"), "a blanket Bash deny would override every read rule");
 });
 
 test("every checked-in schema reaches claude without the $schema dialect marker it rejects", () => {
@@ -196,8 +267,9 @@ test("every read-only claude argv is dontAsk with a read allowlist and denied wr
   for (const { args, label } of shapes) {
     assert.ok(!args.includes("--dangerously-skip-permissions"), `${label}: read-only never bypasses permissions`);
     assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk", label);
-    assert.equal(args[args.indexOf("--allowedTools") + 1], "Read,Grep,Glob,WebSearch,WebFetch", label);
-    assert.equal(args[args.indexOf("--disallowedTools") + 1], "Bash,Edit,Write,NotebookEdit", label);
+    assert.equal(args[args.indexOf("--allowedTools") + 1], READ_ALLOW, label);
+    assert.equal(args[args.indexOf("--disallowedTools") + 1], READ_DENY, label);
+    assert.ok(!args[args.indexOf("--allowedTools") + 1].split(",").includes("Bash"), `${label}: never a blanket Bash allow`);
     assert.ok(args.indexOf("hello") < args.indexOf("--permission-mode"), `${label}: the prompt precedes the variadic tool flags`);
   }
 });
@@ -279,11 +351,34 @@ function fakeProviders(
   };
 }
 
-test("a real spawned claude run is BYTE-IDENTICAL to Henry's long-standing argv", async (t) => {
+test("a real spawned claude run streams JSON at the t1 model and effort, writable", async (t) => {
   const { runner, argvOf } = fakeProviders(t);
   const result = await runner.run("hi", { provider: "claude", role: "repl", timeoutMs: 20_000 });
   assert.equal(result.exitCode, 0);
-  assert.deepEqual(argvOf(result), ["-p", "hi", "--dangerously-skip-permissions"]);
+  assert.deepEqual(argvOf(result), [
+    "-p", "--model", "sonnet", "--effort", "medium", "hi", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions",
+  ]);
+});
+
+test("a spawned claude surface or voice run streams text deltas; a background run does not", async (t) => {
+  const { runner, argvOf } = fakeProviders(t);
+  const surfaced = await runner.run("hi", { provider: "claude", surface: "repl", timeoutMs: 20_000 });
+  assert.ok(argvOf(surfaced).includes("--include-partial-messages"));
+  const voice = await runner.run("hi", { provider: "claude", voiceTurn: true, readOnly: true, timeoutMs: 20_000 });
+  assert.ok(argvOf(voice).includes("--include-partial-messages"), "a voice turn streams for early speech");
+  const background = await runner.run("hi", { provider: "claude", role: "mailwatch", timeoutMs: 20_000 });
+  assert.ok(!argvOf(background).includes("--include-partial-messages"));
+  assert.ok(argvOf(background).includes("stream-json"));
+});
+
+test("a spawned lean claude run skips MCP and user settings; an MCP config is loaded strictly", async (t) => {
+  const { runner, argvOf } = fakeProviders(t);
+  const lean = argvOf(await runner.run("hi", { provider: "claude", lean: true, timeoutMs: 20_000 }));
+  assert.ok(lean.includes("--strict-mcp-config"));
+  assert.deepEqual(lean.slice(lean.indexOf("--setting-sources"), lean.indexOf("--setting-sources") + 2), ["--setting-sources", "project,local"]);
+  const hooked = argvOf(await runner.run("hi", { provider: "claude", mcpConfigPath: "/tmp/x.mcp.json", timeoutMs: 20_000 }));
+  assert.deepEqual(hooked.slice(hooked.indexOf("--mcp-config"), hooked.indexOf("--mcp-config") + 3), ["--mcp-config", "/tmp/x.mcp.json", "--strict-mcp-config"]);
+  assert.ok(!hooked.includes("--setting-sources"), "an MCP config alone is not lean");
 });
 
 test("a real spawned codex run keeps danger-full-access when not readOnly", async (t) => {
@@ -304,8 +399,8 @@ test("a read-only fallback lands on claude with claude's read-only argv", async 
   const result = await runner.run("hi", { role: "standup-scan", readOnly: true, timeoutMs: 20_000 });
   assert.equal(result.provider, "claude", "codex exited 3, so claude should have taken the turn");
   assert.deepEqual(argvOf(result), [
-    "-p", "hi", "--permission-mode", "dontAsk",
-    "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch", "--disallowedTools", "Bash,Edit,Write,NotebookEdit",
+    "-p", "--model", "sonnet", "--effort", "medium", "hi", "--verbose", "--output-format", "stream-json",
+    "--permission-mode", "dontAsk", "--allowedTools", READ_ALLOW, "--disallowedTools", READ_DENY,
   ]);
 });
 

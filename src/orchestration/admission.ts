@@ -1,15 +1,18 @@
 import { execFile } from "node:child_process";
 import { safeEnvironment } from "../util/env.ts";
-import type { ProviderName } from "../types.ts";
+import type { DispatchTier, ProviderName } from "../types.ts";
 
 /**
  * Admission control for provider subprocesses (MASTER_PLAN §7).
  *
- * The M1 Air budget is ~5GB for the whole agent stack, so we never let more
- * than two provider CLIs run at once and never more than one "heavy" CLI
- * (Claude). Before granting a slot we sample macOS memory pressure; a critical
- * reading refuses the spawn outright and a warning reading collapses the pool
- * to a single worker.
+ * The M1 Air budget is ~5GB for the whole agent stack (8 GB machine), so by default we never let
+ * more than two provider CLIs run at once and never more than one "heavy" run. Heavy is about the
+ * WORK, not the vendor: a t2 dispatch (deep model, high effort, long tool loops) or a caller's
+ * explicit flag. It used to mean "any Claude run", which serialised everything once Claude became
+ * the primary brain. Both ceilings are configurable (HENRY_MAX_CONCURRENT_RUNS,
+ * HENRY_MAX_HEAVY_RUNS). Before granting a slot we sample macOS memory pressure; a critical
+ * reading refuses the spawn outright and a warning reading collapses the pool to a single worker,
+ * so a larger configured pool still yields under real memory pressure.
  *
  * The policy is pure and testable: the pressure sampler is injected, so unit
  * tests never exec anything.
@@ -21,7 +24,7 @@ export type MemoryPressureSampler = () => Promise<MemoryPressureLevel>;
 export interface AdmissionControllerOptions {
   /** Hard ceiling on concurrent provider subprocesses. */
   maxConcurrent?: number;
-  /** Ceiling on concurrent heavy (Claude CLI) subprocesses. */
+  /** Ceiling on concurrent heavy (t2 or explicitly heavy) subprocesses. */
   maxHeavy?: number;
   /** Injected for tests; defaults to the macOS `memory_pressure -Q` sampler. */
   samplePressure?: MemoryPressureSampler;
@@ -30,8 +33,11 @@ export interface AdmissionControllerOptions {
 }
 
 export interface SlotRequest {
+  /** Recorded for diagnostics only: admission is provider-neutral. */
   provider?: ProviderName;
-  /** Defaults to `provider === "claude"` — the heavier CLI. */
+  /** The dispatch tier; t2 counts as heavy unless `heavy` says otherwise. */
+  tier?: DispatchTier;
+  /** Explicit heavy flag; defaults to `tier === "t2"`. */
   heavy?: boolean;
   /** Give up waiting after this long (default 300s, matching the envelope). */
   timeoutMs?: number;
@@ -60,6 +66,27 @@ interface Waiter {
 
 export const DEFAULT_MAX_CONCURRENT = 2;
 export const DEFAULT_MAX_HEAVY = 1;
+/** Upper bound on either env ceiling: a typo must not unleash dozens of CLIs on an 8 GB laptop. */
+export const MAX_CONFIGURABLE_RUNS = 8;
+
+function positiveInt(value: string | undefined): number | undefined {
+  if (value === undefined || !/^\s*\d+\s*$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return parsed >= 1 ? Math.min(parsed, MAX_CONFIGURABLE_RUNS) : undefined;
+}
+
+/**
+ * Admission ceilings from the environment: HENRY_MAX_CONCURRENT_RUNS (default 2) and
+ * HENRY_MAX_HEAVY_RUNS (default 1, never above the concurrent ceiling). Invalid values are
+ * ignored; both are clamped to [1, MAX_CONFIGURABLE_RUNS].
+ */
+export function admissionLimitsFromEnv(env: NodeJS.ProcessEnv = process.env): { maxConcurrent: number; maxHeavy: number } {
+  const read = (name: string): string | undefined => env[`HENRY_${name}`] ?? env[`LAVU_${name}`];
+  const maxConcurrent = positiveInt(read("MAX_CONCURRENT_RUNS")) ?? DEFAULT_MAX_CONCURRENT;
+  const maxHeavy = Math.min(positiveInt(read("MAX_HEAVY_RUNS")) ?? DEFAULT_MAX_HEAVY, maxConcurrent);
+  return { maxConcurrent, maxHeavy };
+}
+
 export const DEFAULT_SLOT_TIMEOUT_MS = 300_000;
 const DEFAULT_PRESSURE_TTL_MS = 2_000;
 
@@ -126,7 +153,7 @@ export class AdmissionController {
    * exceeds `timeoutMs`. Callers must `release()` an admitted slot.
    */
   waitForSlot(request: SlotRequest = {}): Promise<AdmissionDecision> {
-    const heavy = request.heavy ?? request.provider === "claude";
+    const heavy = request.heavy ?? request.tier === "t2";
     const timeoutMs = request.timeoutMs ?? DEFAULT_SLOT_TIMEOUT_MS;
     return new Promise<AdmissionDecision>((resolve) => {
       let settled = false;
@@ -233,7 +260,7 @@ export class AdmissionController {
 let shared: AdmissionController | undefined;
 
 export function sharedAdmissionController(): AdmissionController {
-  if (!shared) shared = new AdmissionController();
+  if (!shared) shared = new AdmissionController(admissionLimitsFromEnv());
   return shared;
 }
 

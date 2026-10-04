@@ -23,7 +23,7 @@ const PROMPT = "do the thing";
 
 test("t0 routes to the cheap models on both CLIs", () => {
   const claude = claudeArgs(PROMPT, { tier: "t0" });
-  assert.deepEqual(claude, ["-p", "--model", "haiku", PROMPT, "--dangerously-skip-permissions"]);
+  assert.deepEqual(claude, ["-p", "--model", "haiku", "--effort", "low", PROMPT, "--dangerously-skip-permissions"]);
 
   const codex = codexArgs(PROMPT, { readOnly: true, tier: "t0" });
   assert.equal(codex[1], "-m");
@@ -35,7 +35,7 @@ test("t0 routes to the cheap models on both CLIs", () => {
 test("t0 overrides a configured heavy model rather than inheriting it", () => {
   assert.deepEqual(
     claudeArgs(PROMPT, { tier: "t0", model: "opus" }),
-    ["-p", "--model", "haiku", PROMPT, "--dangerously-skip-permissions"],
+    ["-p", "--model", "haiku", "--effort", "low", PROMPT, "--dangerously-skip-permissions"],
   );
   const codex = codexArgs(PROMPT, { readOnly: false, tier: "t0", model: "gpt-5-codex" });
   assert.deepEqual(codex.slice(0, 3), ["exec", "-m", CODEX_T0_MODEL]);
@@ -43,13 +43,13 @@ test("t0 overrides a configured heavy model rather than inheriting it", () => {
 
 test("t1 and an absent tier keep the configured default models", () => {
   assert.deepEqual(
-    claudeArgs(PROMPT, { tier: "t1", model: "sonnet" }),
-    ["-p", "--model", "sonnet", PROMPT, "--dangerously-skip-permissions"],
+    claudeArgs(PROMPT, { tier: "t1", model: "opus" }),
+    ["-p", "--model", "opus", "--effort", "medium", PROMPT, "--dangerously-skip-permissions"],
   );
   assert.deepEqual(
     claudeArgs(PROMPT, {}),
-    ["-p", PROMPT, "--dangerously-skip-permissions"],
-    "no tier and no configured model leaves the CLI default untouched",
+    ["-p", "--model", "sonnet", "--effort", "medium", PROMPT, "--dangerously-skip-permissions"],
+    "no tier and no configured model pins sonnet — never the operator's global Claude model",
   );
   const codexDefault = codexArgs(PROMPT, { readOnly: false });
   assert.equal(codexDefault[1], "--json", "no -m flag when nothing is configured");
@@ -65,10 +65,10 @@ test("Henry's default t1 coordinator is gpt-5.6-sol at low reasoning", () => {
   assert.ok(!args.includes('model_reasoning_effort="high"'));
 });
 
-test("t2 routes to opus and high Codex reasoning effort", () => {
+test("t2 routes to opus at high effort and high Codex reasoning effort", () => {
   assert.deepEqual(
     claudeArgs(PROMPT, { tier: "t2", model: "sonnet" }),
-    ["-p", "--model", "opus", PROMPT, "--dangerously-skip-permissions"],
+    ["-p", "--model", "opus", "--effort", "high", PROMPT, "--dangerously-skip-permissions"],
   );
   const codex = codexArgs(PROMPT, { readOnly: false, tier: "t2" });
   const effortIndex = codex.indexOf('model_reasoning_effort="high"');
@@ -95,7 +95,7 @@ test("buildProviderArgs preserves the sandbox contract per provider", () => {
   assert.ok(writable.includes("danger-full-access"));
   assert.deepEqual(
     buildProviderArgs("claude", PROMPT, { readOnly: false, tier: "t2", claudeModel: "sonnet" }),
-    ["-p", "--model", "opus", PROMPT, "--dangerously-skip-permissions"],
+    ["-p", "--model", "opus", "--effort", "high", PROMPT, "--dangerously-skip-permissions"],
   );
 });
 

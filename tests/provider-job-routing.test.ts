@@ -82,16 +82,47 @@ test("Codex job role defaults survive direct argv construction without config", 
   });
 });
 
-test("Claude is unaffected by Codex-only job role routing", async () => {
+function claudeModelArg(args: string[]): string | undefined {
+  const index = args.indexOf("--model");
+  return index >= 0 ? args[index + 1] : undefined;
+}
+
+test("Claude job roles force their own role models at t1, mirroring the Codex table", async () => {
   const { runner, calls, activity } = await mockedRunner("claude");
 
+  await runner.run("tailor", { provider: "claude", role: "resume-tailor", tier: "t2", timeoutMs: 20_000 });
   await runner.run("review", { provider: "claude", role: "application-review", tier: "t2", timeoutMs: 20_000 });
+  await runner.run("manage", { provider: "claude", role: "application-manager", tier: "t0", timeoutMs: 20_000 });
 
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].command, "claude");
-  assert.deepEqual(calls[0].args, ["-p", "--model", "opus", "review", "--dangerously-skip-permissions"]);
-  const started = (await activity.list(10)).find((event) => event.kind === "run.started");
-  assert.equal(started?.metadata?.tier, "t2");
-  assert.equal(started?.metadata?.model, "opus");
-  assert.equal(started?.metadata?.roleModelOverride, false);
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.command, "claude");
+    assert.equal(claudeModelArg(call.args), "sonnet");
+    assert.equal(call.args[call.args.indexOf("--effort") + 1], "medium", "a role run is t1 whatever tier the caller asked for");
+  }
+  const started = (await activity.list(20)).filter((event) => event.kind === "run.started").reverse();
+  assert.deepEqual(started.map((event) => event.metadata?.tier), ["t1", "t1", "t1"]);
+  assert.deepEqual(started.map((event) => event.metadata?.model), ["sonnet", "sonnet", "sonnet"]);
+  assert.deepEqual(started.map((event) => event.metadata?.roleModelOverride), [true, true, true]);
+});
+
+test("Claude role models are configurable and other roles keep tier routing", async () => {
+  const previous = process.env.HENRY_CLAUDE_APPLICATION_REVIEW_MODEL;
+  process.env.HENRY_CLAUDE_APPLICATION_REVIEW_MODEL = "opus";
+  try {
+    const { runner, calls } = await mockedRunner("claude");
+    await runner.run("review", { provider: "claude", role: "application-review", timeoutMs: 20_000 });
+    await runner.run("hard", { provider: "claude", role: "luna-architect", tier: "t2", timeoutMs: 20_000 });
+    assert.equal(claudeModelArg(calls[0].args), "opus");
+    assert.equal(claudeModelArg(calls[1].args), "opus");
+    assert.equal(calls[1].args[calls[1].args.indexOf("--effort") + 1], "high", "a non-job role keeps its t2 route");
+  } finally {
+    if (previous === undefined) delete process.env.HENRY_CLAUDE_APPLICATION_REVIEW_MODEL;
+    else process.env.HENRY_CLAUDE_APPLICATION_REVIEW_MODEL = previous;
+  }
+  assert.deepEqual(resolveProviderRoute("claude", { role: "resume-tailor", claudeResumeTailorModel: "haiku" }), {
+    tier: "t1", model: "haiku", roleModelOverride: true,
+  });
+  assert.deepEqual(resolveProviderRoute("claude", {}), { tier: undefined, model: "sonnet", roleModelOverride: false });
+  assert.equal(claudeModelArg(buildProviderArgs("claude", "p", { readOnly: true, role: "application-manager" })), "sonnet");
 });

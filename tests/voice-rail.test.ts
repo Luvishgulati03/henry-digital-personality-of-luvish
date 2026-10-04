@@ -213,8 +213,14 @@ test("argv: a Codex voice turn runs --sandbox read-only; allowWrites and typed t
 test("argv: a Claude voice turn runs dontAsk with the read allowlist and write tools denied; allowWrites and typed turns skip permissions", async () => {
   const readOnly = await voiceArgv("claude", { privateMode: false });
   assert.equal(flagValue(readOnly, "--permission-mode"), "dontAsk");
-  assert.equal(flagValue(readOnly, "--allowedTools"), "Read,Grep,Glob,WebSearch,WebFetch");
-  assert.deepEqual(flagValue(readOnly, "--disallowedTools")?.split(",").slice(0, 4), ["Bash", "Edit", "Write", "NotebookEdit"]);
+  // Read tools plus the narrow read-only shell (git status/log/diff, ls, Henry's read CLI) —
+  // never a blanket Bash, and never an approve/send command.
+  const allowed = flagValue(readOnly, "--allowedTools")?.split(",") ?? [];
+  assert.deepEqual(allowed.slice(0, 5), ["Read", "Grep", "Glob", "WebSearch", "WebFetch"]);
+  assert.ok(allowed.includes("Bash(git status:*)"));
+  assert.ok(!allowed.includes("Bash"), "no blanket shell");
+  assert.ok(!allowed.some((rule) => /approve approve|approve send|approve execute|gmail|draft/.test(rule)), "no outbound command");
+  assert.deepEqual(flagValue(readOnly, "--disallowedTools")?.split(",").slice(0, 3), ["Edit", "Write", "NotebookEdit"]);
   assert.ok(!readOnly.includes("--dangerously-skip-permissions"));
   for (const args of [await voiceArgv("claude", { privateMode: false, allowWrites: true }), await voiceArgv("claude")]) {
     assert.ok(args.includes("--dangerously-skip-permissions"));

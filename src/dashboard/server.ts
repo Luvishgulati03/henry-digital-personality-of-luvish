@@ -72,8 +72,11 @@ function sseWrite(response: http.ServerResponse, event: string, data: unknown): 
  * Chat-turn stream handler shared by every /api/chat/send provider path. Forwards visible
  * reply text as `token` events from all three shapes a provider emits:
  *   - a top-level `text` (streamed deltas; test stubs and Luna's worker),
- *   - Claude stream-json: `stream_event` text_delta chunks, or whole `assistant` messages'
- *     text blocks (Henry runs Claude without partial messages, so the latter is the norm),
+ *   - Claude stream-json: `stream_event` text_delta chunks (interactive runs use
+ *     --include-partial-messages), or whole `assistant` messages' text blocks. With partial
+ *     messages the CLI sends BOTH — the deltas, then the whole message repeating them — so a
+ *     whole message is skipped when its text already streamed as deltas. Deltas are written
+ *     verbatim (the client concatenates tokens), with a paragraph break between messages,
  *   - Codex JSONL: `item.completed` whose item is an `agent_message` (item.started/updated
  *     for the same item are never forwarded, or the text would double up).
  * Reasoning, commands, and tool calls/outputs are never forwarded.
@@ -107,6 +110,21 @@ export function chatStreamHandler(
     const visible = voice ? createSpokenFenceFilter(emitSpoken).push(raw) : raw;
     writeToken(`${separator}${visible}`);
   };
+  // Claude deltas: set while a message's text is streaming, cleared by the whole message that
+  // repeats it. `claudeStreamed` asks for a paragraph break before the next message's deltas.
+  // Each Claude message gets its own fence filter (the filter only recognises a fence at the start
+  // of its stream, and commentary can precede the final, fenced answer) — the same per-message rule
+  // whole messages follow below.
+  let deltasPending = false;
+  let claudeStreamed = false;
+  let breakBeforeNext = false;
+  let claudeFilter = voice ? createSpokenFenceFilter(emitSpoken) : undefined;
+  const emitClaudeDelta = (raw: string): void => {
+    const visible = claudeFilter ? claudeFilter.push(raw) : raw;
+    if (!visible) return;
+    if (breakBeforeNext && visible.trim()) { write("token", { text: "\n\n" }); breakBeforeNext = false; }
+    write("token", { text: visible });
+  };
   return (event: ProviderEvent) => {
     const parsed = event.parsed as Record<string, unknown> | undefined;
     if (!parsed) return;
@@ -114,12 +132,22 @@ export function chatStreamHandler(
     if (parsed.type === "stream_event") {
       const inner = parsed.event as Record<string, unknown> | undefined;
       const delta = inner?.delta as Record<string, unknown> | undefined;
-      if (inner?.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string") emitDelta(delta.text);
+      if (inner?.type === "message_start") {
+        if (claudeStreamed) breakBeforeNext = true;
+        if (voice) claudeFilter = createSpokenFenceFilter(emitSpoken);
+      }
+      if (inner?.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string") {
+        deltasPending = true;
+        claudeStreamed = true;
+        emitClaudeDelta(delta.text);
+      }
       return;
     }
     if (parsed.type === "assistant") {
       const content = (parsed.message as Record<string, unknown> | undefined)?.content;
       if (!Array.isArray(content)) return;
+      const hasText = content.some((block) => (block as Record<string, unknown> | null)?.type === "text");
+      if (deltasPending && hasText) { deltasPending = false; return; }
       const text = content
         .filter((block): block is { type: string; text: string } => (block as Record<string, unknown> | null)?.type === "text" && typeof (block as Record<string, unknown>).text === "string")
         .map((block) => block.text)
