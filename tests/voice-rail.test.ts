@@ -18,7 +18,7 @@ import { VOICE_TURN_IN_FLIGHT_REFUSAL, VOICE_TURN_REFUSAL, assertOutboundExecuti
 import { AdmissionController } from "../src/orchestration/admission.ts";
 import { ProviderRunner, execute, type RunOptions } from "../src/providers/runner.ts";
 import {
-  CAPABILITY_FILE, CODEX_GMAIL_APP_ID, codexMailServers, codexVoiceTurnOverrides,
+  CAPABILITY_FILE, CLAUDE_GMAIL_SEND_FALLBACK, CODEX_GMAIL_APP_ID, GMAIL_SEND_ROLE, codexMailServers, codexVoiceTurnOverrides,
 } from "../src/providers/capabilities.ts";
 import { ReminderService } from "../src/reminders/service.ts";
 import { startReminderTicker, __resetReminderTickerForTests } from "../src/reminders/ticker.ts";
@@ -118,16 +118,37 @@ test("ProviderRunner: voiceTurn reaches the spawn and adds the Codex connector r
   }
 });
 
-test("ProviderRunner: a voice turn on Claude denies the cached Gmail send tools; a normal run does not", async () => {
-  const gmail = { status: "connected", checkedAt: new Date().toISOString(), tools: ["mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Gmail__send_message"] };
+test("ProviderRunner: voice and normal Claude turns both deny the Gmail send tools (cached names and the static fallback)", async () => {
+  const gmail = { status: "connected", checkedAt: new Date().toISOString(), tools: ["mcp__claude_ai_Gmail__search_threads", "mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Gmail__send_later"] };
   const { runner, attempts, activity } = runnerHarness("claude", { claude: { gmail } });
   await activity.init();
   await runner.run("hi", { voiceTurn: true });
   await runner.run("hi");
-  const voiceDenied = attempts[0].args[attempts[0].args.indexOf("--disallowedTools") + 1] ?? "";
-  assert.match(voiceDenied, /mcp__claude_ai_Gmail__send_message/);
-  assert.doesNotMatch(voiceDenied, /search_threads|create_draft/, "reads and drafts stay available");
-  assert.ok(!attempts[1].args.includes("--disallowedTools"));
+  for (const attempt of attempts) {
+    const denied = attempt.args[attempt.args.indexOf("--disallowedTools") + 1] ?? "";
+    assert.match(denied, /mcp__claude_ai_Gmail__send_message/);
+    assert.match(denied, /mcp__claude_ai_Gmail__send_later/, "a probed send tool outside the fallback list is denied too");
+    assert.match(denied, /mcp__gmail__send_email/, "the local Gmail server's sender is denied even when uncached");
+    assert.doesNotMatch(denied, /search_threads|create_draft/, "reads and drafts stay available");
+  }
+});
+
+test("ProviderRunner: with an empty capability cache a Claude voice turn still denies the fallback send tools", async () => {
+  const { runner, attempts, activity } = runnerHarness("claude");
+  await activity.init();
+  await runner.run("hi", { voiceTurn: true });
+  const denied = (attempts[0].args[attempts[0].args.indexOf("--disallowedTools") + 1] ?? "").split(",");
+  for (const tool of CLAUDE_GMAIL_SEND_FALLBACK) assert.ok(denied.includes(tool), tool);
+});
+
+test("ProviderRunner: an approved-send role on a voice turn gets no Claude send tool", async () => {
+  const gmail = { status: "connected", checkedAt: new Date().toISOString(), server: "gmail", tools: ["mcp__gmail__read_email", "mcp__gmail__send_email"] };
+  const { runner, attempts, activity } = runnerHarness("claude", { claude: { gmail } });
+  await activity.init();
+  await runner.run("send", { voiceTurn: true, provider: "claude", pin: "hard", connector: "gmail", readOnly: false, role: GMAIL_SEND_ROLE });
+  const args = attempts[0].args;
+  assert.ok(!(args[args.indexOf("--allowedTools") + 1] ?? "").includes("send_email"));
+  assert.match(args[args.indexOf("--disallowedTools") + 1] ?? "", /mcp__gmail__send_email/);
 });
 
 test("codexVoiceTurnOverrides: flag-paired, portable, and only names mail servers that exist", () => {

@@ -40,7 +40,7 @@ import { LocalVoiceService, voiceConfigFromEnv } from "./voice/index.ts";
 import { VoiceTranscriptStore } from "./voice/transcripts.ts";
 import { readVoicePolicy } from "./voice/policy.ts";
 import { LIMIT_LEDGER_FILE, ProviderLimitLedger, limitState } from "./providers/limits.ts";
-import { CAPABILITY_FILE, describeClaudeGmail, gmailToolAccess, readCapabilities, recordClaudeInit } from "./providers/capabilities.ts";
+import { CAPABILITY_FILE, describeClaudeGmail, ensureClaudeGmailMcpConfig, gmailToolAccess, readCapabilities, recordClaudeInit } from "./providers/capabilities.ts";
 import { DraftRepliesService } from "./gmail-drafts/service.ts";
 import type { ProviderName, RunResult } from "./types.ts";
 import { claudeArgs, execute, readFallbackPolicy, type RunOptions } from "./providers/runner.ts";
@@ -534,19 +534,31 @@ export class HenryRuntime {
   }
 
   /**
-   * Proves what the Claude CLI can reach headlessly: one tiny read-only t0 run whose init event
-   * records the Gmail connector's status and tools in data/provider-capabilities.json. Gmail work
-   * fails over to Claude only after this (or any later Claude run) proves the connector.
+   * Proves what the Claude CLI can reach headlessly: one tiny read-only t0 run, loaded with the
+   * Henry-owned Gmail MCP config, whose init event records the Gmail server's status and tool
+   * names in data/provider-capabilities.json. The probe runs under dontAsk with no Gmail tool on
+   * its allowlist, so it can list the tools but never call one. Gmail work lands on Claude only
+   * after this (or any later Claude Gmail run) proves the connector.
    */
   async checkProviderCapabilities(): Promise<Record<string, unknown>> {
+    const mcpConfigPath = ensureClaudeGmailMcpConfig(this.config.dataDir);
     const args = claudeArgs("Reply with the single word ok.", {
-      readOnly: true, tier: "t0", t0Model: this.config.claudeT0Model, streamJson: true,
+      readOnly: true, tier: "t0", t0Model: this.config.claudeT0Model, streamJson: true, mcpConfigPath,
     });
     const result = await execute("claude", args, this.config.rootDir, "claude", { timeoutMs: 120_000 });
     const gmail = recordClaudeInit(path.join(this.config.dataDir, CAPABILITY_FILE), result.events);
     if (!gmail) throw new Error(`Claude capability check failed: ${result.error ?? `exit ${String(result.exitCode)}`}`);
-    const ready = Boolean(gmailToolAccess(gmail, "read"));
-    return { ...this.providerStatus(), gmailReady: ready, ...(ready ? {} : { next: describeClaudeGmail(gmail) }) };
+    const read = gmailToolAccess(gmail, "read");
+    const ready = Boolean(read);
+    return {
+      ...this.providerStatus(),
+      gmailReady: ready,
+      gmailServer: gmail.server ?? null,
+      gmailTools: gmail.tools,
+      gmailSendReady: Boolean(gmailToolAccess(gmail, "send")),
+      ...(mcpConfigPath ? {} : { mcpConfig: "could not be written to the data dir" }),
+      ...(ready ? {} : { next: describeClaudeGmail(gmail) }),
+    };
   }
 
   /** Full-access engineering task inside any local repository Luvish points Henry at. */

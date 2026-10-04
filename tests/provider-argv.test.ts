@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   ProviderRunner, buildProviderArgs, claudeArgs, codexArgs, compactSchema, finalClaudeResult, finalCodexAgentMessage,
 } from "../src/providers/runner.ts";
+import { CLAUDE_GMAIL_SEND_FALLBACK } from "../src/providers/capabilities.ts";
 import { ActivityLog } from "../src/activity.ts";
 import { AdmissionController } from "../src/orchestration/admission.ts";
 import { loadConfig } from "../src/config.ts";
@@ -283,7 +284,8 @@ test("a real spawned claude run is BYTE-IDENTICAL to Henry's long-standing argv"
   const { runner, argvOf } = fakeProviders(t);
   const result = await runner.run("hi", { provider: "claude", role: "repl", timeoutMs: 20_000 });
   assert.equal(result.exitCode, 0);
-  assert.deepEqual(argvOf(result), ["-p", "hi", "--dangerously-skip-permissions"]);
+  // Plus the Gmail delivery deny list every non-send Claude run carries (empty cache → fallback).
+  assert.deepEqual(argvOf(result), ["-p", "hi", "--dangerously-skip-permissions", "--disallowedTools", CLAUDE_GMAIL_SEND_FALLBACK.join(",")]);
 });
 
 test("a real spawned codex run keeps danger-full-access when not readOnly", async (t) => {
@@ -305,7 +307,7 @@ test("a read-only fallback lands on claude with claude's read-only argv", async 
   assert.equal(result.provider, "claude", "codex exited 3, so claude should have taken the turn");
   assert.deepEqual(argvOf(result), [
     "-p", "hi", "--permission-mode", "dontAsk",
-    "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch", "--disallowedTools", "Bash,Edit,Write,NotebookEdit",
+    "--allowedTools", "Read,Grep,Glob,WebSearch,WebFetch", "--disallowedTools", ["Bash,Edit,Write,NotebookEdit", ...CLAUDE_GMAIL_SEND_FALLBACK].join(","),
   ]);
 });
 
