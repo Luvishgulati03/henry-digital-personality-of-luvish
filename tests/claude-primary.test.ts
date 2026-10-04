@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { ActivityLog } from "../src/activity.ts";
 import type { HenryConfig } from "../src/config.ts";
 import { AdmissionController } from "../src/orchestration/admission.ts";
-import { CAPABILITY_FILE } from "../src/providers/capabilities.ts";
+import { CAPABILITY_FILE, CLAUDE_GMAIL_MCP_FILE } from "../src/providers/capabilities.ts";
 import { ProviderLimitLedger, claudeRateLimit, detectRunLimit } from "../src/providers/limits.ts";
 import {
   ENVELOPE_TIMEOUT_ERROR,
@@ -239,13 +239,16 @@ test("dashboard voice stream: a spoken fence in a LATER claude message is still 
 
 /* -------------------------------------------------- lean and connectors */
 
-test("lean is ignored on a gmail connector run unless it brings its own MCP config", async () => {
+test("a lean gmail connector run stays lean because it always carries an MCP config (Henry-owned by default)", async () => {
   const h = await harness({}, "claude");
   await fs.writeFile(path.join(h.dataDir, CAPABILITY_FILE), JSON.stringify({
     claude: { gmail: { status: "connected", tools: ["mcp__claude_ai_Gmail__search_threads"], checkedAt: "2026-10-04T00:00:00.000Z" } },
   }));
   await h.runner.run("triage", { provider: "claude", pin: "hard", connector: "gmail", readOnly: true, lean: true });
-  assert.ok(!h.attempts[0].args.includes("--strict-mcp-config"), "the connector lives in the operator's MCP servers");
+  const first = h.attempts[0].args;
+  assert.deepEqual(first.slice(first.indexOf("--mcp-config"), first.indexOf("--mcp-config") + 3),
+    ["--mcp-config", path.join(h.dataDir, CLAUDE_GMAIL_MCP_FILE), "--strict-mcp-config"], "the Henry-owned Gmail server is loaded");
+  assert.ok(first.includes("--setting-sources"));
   await h.runner.run("triage", { provider: "claude", pin: "hard", connector: "gmail", readOnly: true, lean: true, mcpConfigPath: "/tmp/gmail.mcp.json" });
   const args = h.attempts[1].args;
   assert.deepEqual(args.slice(args.indexOf("--mcp-config"), args.indexOf("--mcp-config") + 3), ["--mcp-config", "/tmp/gmail.mcp.json", "--strict-mcp-config"]);

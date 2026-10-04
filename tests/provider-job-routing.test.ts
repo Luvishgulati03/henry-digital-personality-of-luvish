@@ -6,6 +6,7 @@ import path from "node:path";
 import { ActivityLog } from "../src/activity.ts";
 import { loadConfig } from "../src/config.ts";
 import { AdmissionController } from "../src/orchestration/admission.ts";
+import { CLAUDE_GMAIL_SEND_FALLBACK } from "../src/providers/capabilities.ts";
 import { ProviderRunner, buildProviderArgs, resolveProviderRoute, type ProviderRunnerDeps } from "../src/providers/runner.ts";
 import type { ProviderEvent, ProviderName } from "../src/types.ts";
 
@@ -99,6 +100,8 @@ test("Claude job roles force their own role models at t1, mirroring the Codex ta
     assert.equal(call.command, "claude");
     assert.equal(claudeModelArg(call.args), "sonnet");
     assert.equal(call.args[call.args.indexOf("--effort") + 1], "medium", "a role run is t1 whatever tier the caller asked for");
+    // Plus the Gmail delivery deny list every non-send Claude run carries (empty cache → fallback).
+    assert.deepEqual(call.args.slice(-3), ["--dangerously-skip-permissions", "--disallowedTools", CLAUDE_GMAIL_SEND_FALLBACK.join(",")]);
   }
   const started = (await activity.list(20)).filter((event) => event.kind === "run.started").reverse();
   assert.deepEqual(started.map((event) => event.metadata?.tier), ["t1", "t1", "t1"]);

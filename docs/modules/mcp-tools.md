@@ -32,19 +32,25 @@ TypeScript code knows about — the moment they start. So:
   --help` / `codex mcp add --help` on this machine.
 
 Nothing in `src/providers/runner.ts` needs to change — `buildProviderArgs()`
-just passes the prompt through; the MCP tool surface is entirely a property
-of the CLI's own config (`~/.claude.json` / `.mcp.json` for Claude,
+just passes the prompt through; the MCP tool surface is a property of the
+CLI's own config (`~/.claude.json` / `.mcp.json` for Claude,
 `~/.codex/config.toml` for Codex).
+
+One exception is Henry-owned: **Gmail on Claude**. Henry's Gmail workflows
+depend on it, so Henry generates its own `--mcp-config` file at runtime
+(`<data dir>/claude-gmail-mcp.json`, mode 0600, launch command only) and
+passes it, strictly (`--strict-mcp-config`), to every `connector: "gmail"`
+Claude run (RunOptions `mcpConfigPath`). It never edits the CLI's own config.
 
 ## 2. Three concrete examples
 
 ```bash
-# Gmail — proven working via Codex's own MCP config, NOT via a claude.ai connector:
-# the user's `codex mcp add gmail -- npx @gongrzhe/server-gmail-autoauth-mcp` is
-# registered+authenticated, so `codex exec` (Henry's codex provider path) reads the
-# real inbox natively. Empirically, a claude.ai Gmail connector does NOT propagate
-# into `claude -p` tool calls (verified twice) — `claude -p` has zero Gmail tools
-# today; see docs/modules/gmail.md §2 for the read/draft-only hard rule this implies.
+# Gmail — Henry-owned, no CLI command needed. Henry passes its generated
+# --mcp-config (the local @gongrzhe/server-gmail-autoauth-mcp server, using that
+# server's own OAuth files in the owner's home directory) to Claude Gmail runs, and
+# `henry provider check` proves the mcp__gmail__* tools headlessly. A claude.ai Gmail
+# connector usually reports needs-auth in headless `claude -p`, so Henry does not rely
+# on it. Codex's own Gmail connector is an optional failover. See docs/modules/gmail.md.
 
 # Calendar — via a claude.ai connector (no CLI flag needed):
 # claude.ai -> Settings -> Connectors -> enable "Google Calendar"
@@ -89,7 +95,11 @@ Two amplifying facts from the actual code:
   name (only the Gmail read tools, via `src/providers/capabilities.ts`).
   **Writable** Claude calls still run with `--dangerously-skip-permissions`,
   so a write-capable MCP tool connected to Claude is live on every writable
-  Henry call that reaches it.
+  Henry call that reaches it — except Gmail delivery: every Claude run other
+  than the approved-send executor carries `--disallowedTools` with the probed
+  Gmail send/reply/forward/filter tools plus a static fallback list. Only the
+  `gmail-approved-send` role, after an approved and claimed `gmail.send`
+  item, gets the send tool, under `dontAsk` with an exact allowlist.
 
 **Rule of thumb**: connect read-only MCP tools freely (calendar lookup, web
 search, read-only DB queries). For anything that sends, posts, writes, or

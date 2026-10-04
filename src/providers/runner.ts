@@ -15,9 +15,11 @@ import { notifyReminder, type ReminderNotifier } from "../reminders/service.ts";
 import { readSettings } from "../util/settings.ts";
 import {
   CAPABILITY_FILE,
-  claudeGmailSendTools,
+  claudeGmailDeniedTools,
   codexVoiceTurnOverrides,
   describeClaudeGmail,
+  ensureClaudeGmailMcpConfig,
+  gmailAccessFor,
   gmailToolAccess,
   readCapabilities,
   recordClaudeInit,
@@ -65,8 +67,9 @@ export interface RunOptions {
   /** Codex structured-output schema. Unsupported providers ignore this option. */
   outputSchemaPath?: string;
   /**
-   * Claude only: an MCP config file to load EXCLUSIVELY (`--mcp-config <path> --strict-mcp-config`),
-   * e.g. a connector run bringing its own Gmail server. Codex ignores it.
+   * Claude only: an MCP config file to load EXCLUSIVELY (`--mcp-config <path> --strict-mcp-config`).
+   * A `connector: "gmail"` run defaults to the Henry-owned Gmail MCP config
+   * (capabilities.ts ensureClaudeGmailMcpConfig), so it sees exactly that Gmail server. Codex ignores it.
    */
   mcpConfigPath?: string;
   /**
@@ -323,6 +326,8 @@ export const CLAUDE_READ_ONLY_BASH_DENY = [
  * Codex's read-only sandbox: `dontAsk` denies every tool not on the read allowlist (which holds
  * a narrow read-only shell, CLAUDE_READ_ONLY_BASH), and the write tools are denied by name as
  * well (verified live 2026-09-13: a write request is refused).
+ * An `exactTools` run (the approved Gmail send) is `dontAsk` with only its own allowlist: none of
+ * the read tools, no shell, no web, writes and Bash denied by name.
  * Tool lists are comma-joined single arguments placed after the prompt, because the CLI's
  * variadic tool flags would otherwise swallow the prompt as a tool name.
  *
@@ -346,6 +351,11 @@ export function claudeArgs(
     includePartialMessages?: boolean;
     allowedTools?: string[];
     disallowedTools?: string[];
+    /**
+     * `dontAsk` with EXACTLY `allowedTools` — no read toolset, no read-only shell, no web, no
+     * edits (the approved Gmail send). Takes precedence over `readOnly`.
+     */
+    exactTools?: boolean;
     /** Skip MCP servers and user-level settings for a background run. */
     lean?: boolean;
     /** Load exactly this MCP config (`--mcp-config <path> --strict-mcp-config`). */
@@ -376,6 +386,15 @@ export function claudeArgs(
   const lean = options.lean ? ["--setting-sources", "project,local"] : [];
   const tail = [...streamed, ...mcp, ...lean];
   const denied = options.disallowedTools ?? [];
+  if (options.exactTools) {
+    const allowed = options.allowedTools ?? [];
+    return [
+      ...head, ...tail,
+      "--permission-mode", "dontAsk",
+      ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
+      "--disallowedTools", [...new Set([...CLAUDE_WRITE_TOOLS, "Bash", ...denied])].join(","),
+    ];
+  }
   if (options.readOnly) {
     return [
       ...head, ...tail,
@@ -399,7 +418,7 @@ export function buildProviderArgs(
     claudeEfforts?: ClaudeEfforts;
     outputSchemaPath?: string;
     claudeJsonSchema?: string; claudeStreamJson?: boolean; claudeIncludePartialMessages?: boolean;
-    claudeAllowedTools?: string[]; claudeDisallowedTools?: string[];
+    claudeAllowedTools?: string[]; claudeDisallowedTools?: string[]; claudeExactTools?: boolean;
     claudeLean?: boolean; claudeMcpConfigPath?: string;
     codexExtraConfig?: string[];
   },
@@ -414,6 +433,7 @@ export function buildProviderArgs(
       jsonSchema: options.claudeJsonSchema, streamJson: options.claudeStreamJson,
       includePartialMessages: options.claudeIncludePartialMessages,
       allowedTools: options.claudeAllowedTools, disallowedTools: options.claudeDisallowedTools,
+      exactTools: options.claudeExactTools,
       lean: options.claudeLean, mcpConfigPath: options.claudeMcpConfigPath,
     });
 }
@@ -856,6 +876,11 @@ export class ProviderRunner {
     catch { return ""; }
   }
 
+  /** The configured primary provider (live: follows `henry provider <name>`). */
+  primaryProvider(): ProviderName {
+    return this.config.provider;
+  }
+
   /** Peek/create the session a surfaced run() will use — lets callers slim resumed prompts. */
   acquireSession(surface: string, provider?: ProviderName): { id: string; fresh: boolean; provider: ProviderName } {
     const p = provider || this.config.provider;
@@ -954,15 +979,18 @@ export class ProviderRunner {
     // is the long-standing default; Claude's must be proven by its own headless init event, or a
     // model without the tool would answer "no matching mail" and be believed.
     const capabilityFile = this.capabilitiesPath();
-    const gmailAccess = options.connector === "gmail" ? (options.readOnly ? "read" as const : "draft" as const) : undefined;
-    const claudeGmail = gmailAccess ? readCapabilities(capabilityFile).claude?.gmail : undefined;
-    const claudeTools = gmailAccess ? gmailToolAccess(claudeGmail, gmailAccess) : undefined;
-    // VOICE RAIL (connectors): a voice turn's Codex run loses every sending connector tool, and
-    // its Claude run is denied the Gmail send tools its cached init proof lists. The env flag
-    // (execute()) covers Henry's own approve/send paths; this covers the connector itself.
+    // VOICE RAIL (connectors): a voice turn's Codex run loses every sending connector tool. The
+    // env flag (execute()) covers Henry's own approve/send paths; this covers the connector itself.
     const voiceTurn = !options.publicTurn && (options.voiceTurn === true || isVoiceTurn());
     const codexVoiceConfig = voiceTurn ? codexVoiceTurnOverrides(this.readCodexConfig()) : undefined;
-    const claudeVoiceDenied = voiceTurn ? claudeGmailSendTools(readCapabilities(capabilityFile).claude?.gmail) : [];
+    // Gmail access levels (capabilities.ts): "send" only for the approved-send role, never on a
+    // voice turn. Every other Claude run is denied the delivering Gmail tools — probed names plus
+    // a static fallback when the cache is empty.
+    const gmailAccess = gmailAccessFor(options, { voiceTurn });
+    const claudeGmail = readCapabilities(capabilityFile).claude?.gmail;
+    const claudeTools = gmailAccess ? gmailToolAccess(claudeGmail, gmailAccess) : undefined;
+    const claudeDenied = claudeGmailDeniedTools(claudeGmail, gmailAccess, claudeTools);
+    const claudeMcpConfig = options.mcpConfigPath ?? (gmailAccess ? ensureClaudeGmailMcpConfig(this.config.dataDir) : undefined);
     const connectorNote = gmailAccess && !claudeTools && candidates.includes("claude") ? describeClaudeGmail(claudeGmail) : undefined;
     const sequence = connectorNote ? candidates.filter((provider) => provider !== "claude") : candidates;
 
@@ -1042,10 +1070,10 @@ export class ProviderRunner {
     // voice turn), where the first words matter; a schema run never streams partial JSON.
     const claudePartial = Boolean(options.surface || voiceTurn) && !options.outputSchemaPath;
     // LEAN: honoured only where it cannot remove something the run needs — a connector run keeps
-    // its MCP servers unless it brings its own config.
-    const claudeLean = options.lean === true && (!options.connector || Boolean(options.mcpConfigPath));
+    // its MCP servers unless it has its own config (a Gmail run gets the Henry-owned one).
+    const claudeLean = options.lean === true && (!options.connector || Boolean(claudeMcpConfig));
     // A run without the operator's MCP servers proves nothing about their Gmail connector.
-    const claudeInitProvesGmail = Boolean(options.connector || options.outputSchemaPath) && (!claudeLean || Boolean(options.mcpConfigPath));
+    const claudeInitProvesGmail = Boolean(options.connector || options.outputSchemaPath) && (!claudeLean || Boolean(claudeMcpConfig));
 
     for (let index = 0; index < order.length; index++) {
       const provider = order[index];
@@ -1067,7 +1095,9 @@ export class ProviderRunner {
           ? publicClaudeArgs(prompt, options.publicTurn.systemPrompt, { model: publicModel })
           : publicCodexArgs(`${options.publicTurn.systemPrompt}\n\n${prompt}`, { model: publicModel, effort: "low" }))
         : buildProviderArgs(provider, prompt, {
-        readOnly: options.readOnly === true,
+        // An approved send on Claude runs under dontAsk with its exact allowlist (claudeExactTools):
+        // no shell, no edits, no web.
+        readOnly: options.readOnly === true || (provider === "claude" && gmailAccess === "send"),
         tier: options.tier,
         role: options.role,
         ...routeModels,
@@ -1079,11 +1109,10 @@ export class ProviderRunner {
           claudeStreamJson: true,
           claudeIncludePartialMessages: claudePartial,
           claudeAllowedTools: claudeTools?.allowed,
-          claudeDisallowedTools: claudeTools || claudeVoiceDenied.length
-            ? [...new Set([...(claudeTools?.denied ?? []), ...claudeVoiceDenied])]
-            : undefined,
+          claudeDisallowedTools: claudeDenied.length ? claudeDenied : undefined,
+          claudeExactTools: gmailAccess === "send",
           claudeLean,
-          claudeMcpConfigPath: options.mcpConfigPath,
+          claudeMcpConfigPath: claudeMcpConfig,
         } : { codexExtraConfig: codexVoiceConfig }),
       });
       const route = resolveProviderRoute(provider, { tier: options.tier, role: options.role, ...routeModels });

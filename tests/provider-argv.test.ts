@@ -8,6 +8,7 @@ import {
   ProviderRunner, buildProviderArgs, claudeArgs, claudeAssistantText, claudeTuningFromEnv, codexArgs, compactSchema,
   finalClaudeResult, finalCodexAgentMessage,
 } from "../src/providers/runner.ts";
+import { CLAUDE_GMAIL_SEND_FALLBACK } from "../src/providers/capabilities.ts";
 import { ActivityLog } from "../src/activity.ts";
 import { AdmissionController } from "../src/orchestration/admission.ts";
 import { loadConfig } from "../src/config.ts";
@@ -357,6 +358,8 @@ test("a real spawned claude run streams JSON at the t1 model and effort, writabl
   assert.equal(result.exitCode, 0);
   assert.deepEqual(argvOf(result), [
     "-p", "--model", "sonnet", "--effort", "medium", "hi", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions",
+    // Plus the Gmail delivery deny list every non-send Claude run carries (empty cache → fallback).
+    "--disallowedTools", CLAUDE_GMAIL_SEND_FALLBACK.join(","),
   ]);
 });
 
@@ -400,7 +403,8 @@ test("a read-only fallback lands on claude with claude's read-only argv", async 
   assert.equal(result.provider, "claude", "codex exited 3, so claude should have taken the turn");
   assert.deepEqual(argvOf(result), [
     "-p", "--model", "sonnet", "--effort", "medium", "hi", "--verbose", "--output-format", "stream-json",
-    "--permission-mode", "dontAsk", "--allowedTools", READ_ALLOW, "--disallowedTools", READ_DENY,
+    "--permission-mode", "dontAsk", "--allowedTools", READ_ALLOW,
+    "--disallowedTools", [READ_DENY, ...CLAUDE_GMAIL_SEND_FALLBACK].join(","),
   ]);
 });
 

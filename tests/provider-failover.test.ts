@@ -594,7 +594,9 @@ test("a drafting gmail run on claude may draft but is denied every send tool", a
   assert.equal(result.provider, "claude");
   const argv = mail.attempts[1]?.args ?? [];
   assert.ok(argv.includes("--dangerously-skip-permissions"));
-  assert.deepEqual((argv[argv.indexOf("--disallowedTools") + 1] ?? "").split(","), ["mcp__claude_ai_Gmail__send_message"]);
+  const denied = (argv[argv.indexOf("--disallowedTools") + 1] ?? "").split(",");
+  assert.ok(denied.includes("mcp__claude_ai_Gmail__send_message"));
+  assert.ok(!denied.some((tool) => /search_threads|get_thread|create_draft/.test(tool)), "reads and drafts stay available");
 });
 
 test("a claude answer is discarded when its own init event shows gmail lost auth", async () => {
