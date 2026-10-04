@@ -157,7 +157,7 @@ export function finalCodexAgentMessage(events: ProviderEvent[]): string | undefi
  *
  * The sandbox follows `readOnly` and nothing else: Henry is agentic by design —
  * its brain (repl, telegram, dashboard chat, jobs, standup, the scheduler)
- * legitimately runs CLI commands and edits files on Luvish's machine, and that
+ * legitimately runs CLI commands and edits files on the owner's machine, and that
  * IS the product.
  */
 export function codexArgs(
@@ -319,7 +319,7 @@ export const CLAUDE_READ_ONLY_BASH_DENY = [
  * brain to the Claude seat stays a config change and never a code change.
  *
  * A writable run is the prompt followed by `--dangerously-skip-permissions`, which is
- * how the agent edits files on Luvish's machine. A read-only run is Claude's equivalent of
+ * how the agent edits files on the owner's machine. A read-only run is Claude's equivalent of
  * Codex's read-only sandbox: `dontAsk` denies every tool not on the read allowlist (which holds
  * a narrow read-only shell, CLAUDE_READ_ONLY_BASH), and the write tools are denied by name as
  * well (verified live 2026-09-13: a write request is refused).

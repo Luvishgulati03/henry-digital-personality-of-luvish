@@ -223,7 +223,7 @@ export function loadConfig(rootDir = defaultRoot): HenryConfig {
     codexApplicationManagerModel: env("CODEX_APPLICATION_MANAGER_MODEL") || "gpt-5.6-sol",
     // The same tiering on the Claude seat, so switching provider is a config change and
     // never a code change. Defaults reproduce the long-standing hardcoded behaviour
-    // (t0 → haiku, t2 → opus); t1 stays blank so the CLI's own default wins.
+    // (t0 → haiku, t2 → opus); t1 defaults to sonnet in the runner (HENRY_CLAUDE_MODEL overrides).
     claudeModel: env("CLAUDE_MODEL") || undefined,
     claudeT0Model: env("CLAUDE_T0_MODEL") || "haiku",
     claudeT2Model: env("CLAUDE_T2_MODEL") || "opus",

@@ -16,7 +16,7 @@ import type { DispatchTier, ProviderName } from "../src/types.ts";
 /**
  * THE ARGV PINS.
  *
- * Henry is agentic by design: its brain runs CLI commands and edits files on Luvish's machine,
+ * Henry is agentic by design: its brain runs CLI commands and edits files on the owner's machine,
  * and that is the product. The argv each provider CLI is spawned with is therefore load-bearing
  * — `--dangerously-skip-permissions` on claude, `danger-full-access` on codex unless the caller
  * asked for `readOnly`.
@@ -55,7 +55,7 @@ function everyArgv(): Shape[] {
 // ---------------------------------------------------------------------------
 
 test("claude argv is the tier model and effort, the prompt, then --dangerously-skip-permissions", () => {
-  // This is the argv Henry's brain spawns, and it is how Henry edits files on Luvish's machine.
+  // This is the argv Henry's brain spawns, and it is how Henry edits files on the owner's machine.
   // No tier = t1: sonnet at medium effort, never the operator's own global Claude model.
   assert.deepEqual(claudeArgs("do the thing"), ["-p", "--model", "sonnet", "--effort", "medium", "do the thing", "--dangerously-skip-permissions"]);
   assert.deepEqual(
