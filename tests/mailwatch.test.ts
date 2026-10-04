@@ -90,6 +90,27 @@ test("check() explicitly uses Gmail MCP with a structured schema", async () => {
   assert.match(String(captured.options?.outputSchemaPath), /mailwatch-result\.schema\.json$/);
 });
 
+for (const primary of ["codex", "claude"] as const) {
+  test(`check() and backfill() soft-pin the configured primary provider (${primary})`, async () => {
+    const { config, activity } = await setup();
+    config.provider = primary;
+    const seen: Array<Record<string, unknown>> = [];
+    const runner = { run: async (_prompt: string, options: Record<string, unknown>): Promise<RunResult> => {
+      seen.push(options);
+      return { runId: "r", provider: primary, response: '{"matches":[]}', exitCode: 0, durationMs: 1, events: [] };
+    } } as unknown as ProviderRunner;
+    const service = new MailWatchService(config, activity, runner);
+    await service.check();
+    await service.backfill(7).catch(() => undefined);
+    assert.ok(seen.length >= 1);
+    for (const options of seen) {
+      assert.equal(options.provider, primary);
+      assert.equal(options.pin, "soft");
+      assert.equal(options.connector, "gmail");
+    }
+  });
+}
+
 test("check() parses ALERT lines, notifies, records activity, and persists state", async () => {
   const { config, activity } = await setup();
   const response = [

@@ -24,6 +24,7 @@ import {
 } from "./tui/panel.ts";
 import { isLongResearchAsk } from "./orchestration/luna.ts";
 import { runPublicPackCommand } from "./public-pack/cli.ts";
+import { providerDisplayName } from "./util/provider-label.ts";
 import { connectedLines, failedLine, TUNNEL_CONNECT_TIMEOUT_MS, TUNNEL_STILL_CONNECTING_MESSAGE, waitForFirstTunnelTransition, watchTunnelTransitions, type TunnelAnnounceLine } from "./remote/announce.ts";
 
 const args = process.argv.slice(2);
@@ -50,7 +51,7 @@ function print(value: unknown): void {
  * common mail-drafting workflows a short, discoverable `henry draft …` alias. Both
  * paths deliberately land on guarded implementations: automatic replies write a local
  * copy and stage threaded approval items; manual mail is staged in the same queue.
- * Neither path sends without an explicit approval; Gmail operations use Codex's connector.
+ * Neither path sends without an explicit approval; Gmail operations use the configured provider's connector.
  */
 async function runGmailCommand(runtime: HenryRuntime, sub: string): Promise<void> {
   if (sub === "inbox") print(await runtime.gmail.inbox(Number(option("--limit") || 10)));
@@ -342,7 +343,7 @@ async function repl(
           console.log(dim("Luna research report"));
           printAgentText(result.exitCode === 0 && result.response.trim()
             ? result.response
-            : `Research failed: ${result.error ?? `Codex exited ${String(result.exitCode)}`}`);
+            : `Research failed: ${result.error ?? `${providerDisplayName(result.provider ?? runtime.config.provider)} exited ${String(result.exitCode)}`}`);
           safePrompt(true);
         }).catch((error) => {
           console.error(note("err", `Research failed: ${error instanceof Error ? error.message : String(error)}`));

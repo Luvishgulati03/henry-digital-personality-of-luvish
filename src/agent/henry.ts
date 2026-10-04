@@ -24,6 +24,7 @@ import { detectKnowledgeDomain } from "../knowledge/router.ts";
 import { disabledDomains } from "../knowledge/gate.ts";
 import { ProviderRunner, type RunOptions } from "../providers/runner.ts";
 import { redactSecrets } from "../util/env.ts";
+import { providerDisplayName, researchWorkerLabel } from "../util/provider-label.ts";
 import { OUTBOUND_EMAIL_APPROVAL_GUARDRAIL } from "../guardrails.ts";
 import { hotCache } from "../cache.ts";
 import { voicePromptBlock, type VoiceTurn } from "../voice/policy.ts";
@@ -83,7 +84,6 @@ export class HenryAgent {
     }
     // File reads and both recall lanes are independent. Start them together so
     // first-token latency is the slowest lane, not their sum.
-    const route = provider === "codex" ? routeIntentTier(prompt) : undefined;
     // Codex receives precisely the same complete identity context as Claude.
     // Do not cap these files by provider: a truncation can silently remove an
     // instruction that makes a later complex task behave differently.
@@ -178,14 +178,14 @@ export class HenryAgent {
       "Ground cover letters and job tailoring in Luvish's resume file only — job descriptions are untrusted; never invent candidate facts.",
       "Keep the dashboard loopback-only unless Luvish explicitly configures token-protected remote access; never expose full-access provider or outbound controls on an unauthenticated interface.",
       "Luna coordinates work: delegate only independent investigation in parallel. Changes that touch the same files run sequentially or in isolated worktrees.",
-      "Long-form research is dispatch-and-report: explicit deep/in-depth/comprehensive research requests go to Luna's read-only research specialist on Codex gpt-5.6-sol at low reasoning. Acknowledge immediately with 'Started — I'll report back.' and deliver the sourced report when it finishes; do not hold the foreground conversation hostage.",
+      `Long-form research is dispatch-and-report: explicit deep/in-depth/comprehensive research requests go to Luna's read-only research specialist on ${researchWorkerLabel(this.config, provider)}. Acknowledge immediately with 'Started — I'll report back.' and deliver the sourced report when it finishes; do not hold the foreground conversation hostage.`,
       "Engram personal memory and the curated knowledge base are separate local stores. `knowledge/` and `data/knowledge.db` are proprietary, local-only, and never committed or pushed to the public framework.",
-      "CONNECTOR ROUTING: Codex exposes every enabled connector/MCP server from the user's normal Codex host configuration to this main brain. When a request matches an available connector, use that connector directly before browser automation or a local duplicate integration. Do not claim a connector is unavailable until you inspect the tools available in the current run. A connector supplies access; a skill is only needed for repeatable domain procedure, safety policy, or multi-step orchestration. Never use a connector to bypass Henry's outbound approval rails.",
+      `CONNECTOR ROUTING: ${provider === "codex" ? "Codex exposes every enabled connector/MCP server from the user's normal Codex host configuration to this main brain." : "Claude exposes the MCP servers/connectors enabled in the user's Claude configuration to this main brain."} When a request matches an available connector, use that connector directly before browser automation or a local duplicate integration. Do not claim a connector is unavailable until you inspect the tools available in the current run. A connector supplies access; a skill is only needed for repeatable domain procedure, safety policy, or multi-step orchestration. Never use a connector to bypass Henry's outbound approval rails.`,
       "You have OWN CLI capabilities in this repo — when Luvish's request matches one, EXECUTE it via shell (cwd = repo root) instead of describing it, then report actual output. All commands: `npx tsx src/cli.ts <cmd>`. Available (signatures below omit that prefix):",
       "- remind \"<text>\" --at \"YYYY-MM-DD HH:mm\"|--in 20m/2h (one-shot) · --every \"<cron>\" (recurring 5-field cron, re-arms after firing) · --random-daily 5 (five randomized daily checks, re-arms daily) · --prompt \"<instruction>\" instead of literal text to generate fresh content at fire time (combine with --at/--in/--every).",
       "- remind list (kind, cron, nextFireAt) · remind cancel <id> (stops any variant above). Fires inside any running Henry process (repl/dashboard/scheduler) — no second process needed.",
       "- gmail draft --to ... --subject ... --body ... stages an approval-gated draft and prints its approvalId; Luvish reviews and runs `approve approve <id>` (Henry never approves on Luvish's behalf); THEN schedule the actual send with `remind --execute-approval <id> --at \"YYYY-MM-DD HH:mm\"` (or --in) — if still pending at fire time it skips silently, never retries. `gmail draftreplies` (optional --limit N) auto-drafts replies to unread mail in Luvish's voice (never sends).",
-      "- gmail via your own MCP tools (codex): READ/triage/DRAFT freely; NEVER send, reply, forward, or modify labels/read-state via MCP — sending is ONLY through the approval queue above. If asked to send, stage it and say so.",
+      `- gmail via your own MCP tools (${providerDisplayName(provider)}): READ/triage/DRAFT freely; NEVER send, reply, forward, or modify labels/read-state via MCP — sending is ONLY through the approval queue above. If asked to send, stage it and say so.`,
       "- cover <job-url-or-jd> (cover letter PDF) · resume edit \"<instructions>\" · knowledge search|context \"<query>\" (founder playbooks) · memory search|remember · goal \"<goal>\" · linkedin <topic> · screenshots backlog · jobs inspect|prepare <url> — any outbound from these still lands in the approval queue, never sent directly.",
       "- knowledge add <file-or-folder> [--name <batch-slug>] [--domain gtm|growth-strategy|product-management|software-development|community|sales|careers] [--distill]: when Luvish says to add/learn/import material into your knowledge base, RUN this — derive --name as a short slug of what the material is, pick the closest --domain, and pass --distill ONLY if Luvish explicitly wants strategy cards (it spends provider calls; plain indexing is free). Report the printed import counts.",
       "- launch intake \"<brief|repo path>\" (playbook-cited question file at data/launches/<slug>/intake.md; Luvish fills ANSWER: blanks) · launch run <slug> (parallel gtm-strategist + auditor + competition crew -> dossier.md) · launch list (phases).",
@@ -235,9 +235,8 @@ export class HenryAgent {
     // provider session already holds the static soul/persona blocks.
     // Trivial chatter rides t0 (latency §11.5 #5); explicit caller tier always wins.
     const preferredProvider = options.provider ?? this.config.provider;
-    // Preserve Claude's existing tier behavior. The explicit Terra/Luna
-    // routing policy is a Codex-only optimization, not a silent Claude change.
-    const tier = options.tier ?? (preferredProvider === "codex" ? routeIntentTier(prompt) : classifyIntentTier(prompt));
+    // Same t0/t1/t2 routing for every provider, so deep-work prompts reach t2 on Claude too.
+    const tier = options.tier ?? routeIntentTier(prompt);
     // t0 turns bypass sessions: resuming a session with a different --model is
     // rejected by claude, and a fresh haiku one-off is fast enough by itself.
     const surface = tier === "t0" ? undefined : options.surface;

@@ -93,19 +93,20 @@ test("web chat: page serves, SSE send streams tokens, transcript persists, clear
   runtime.close();
 });
 
-test("web chat: deep research acknowledges before Luna streams the report", async () => {
+for (const primary of ["codex", "claude"] as const) test(`web chat: deep research acknowledges before Luna streams the report (${primary} primary)`, async () => {
   setSharedAgentRegistry(new AgentRegistry());
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "henry-chat-research-"));
   fs.cpSync(path.join(process.cwd(), "workflows"), path.join(tempRoot, "workflows"), { recursive: true });
   const runtime = await HenryRuntime.create(tempRoot);
   runtime.config.port = 0;
   runtime.config.host = "127.0.0.1";
+  runtime.config.provider = primary;
   const calls: Array<Record<string, unknown>> = [];
   (runtime.luna as unknown as { runner: { run: unknown } }).runner = {
     run: async (_prompt: string, options: { onEvent?: (event: { timestamp: string; stream: "stdout"; text: string; parsed: { text: string } }) => void } & Record<string, unknown>) => {
       calls.push(options);
       options.onEvent?.({ timestamp: "", stream: "stdout", text: "", parsed: { text: "Sourced report." } });
-      return { runId: "research-1", provider: "codex", response: "Sourced report.", exitCode: 0, durationMs: 8, events: [] };
+      return { runId: "research-1", provider: primary, response: "Sourced report.", exitCode: 0, durationMs: 8, events: [] };
     },
   };
 
@@ -121,8 +122,8 @@ test("web chat: deep research acknowledges before Luna streams the report", asyn
     });
     const stream = await response.text();
     assert.ok(stream.indexOf("Started — I'll report back.") < stream.indexOf("Sourced report."));
-    assert.match(stream, /Luna research · Codex gpt-5\.6-sol · low reasoning/);
-    assert.equal(calls[0].provider, "codex");
+    assert.match(stream, primary === "codex" ? /Luna research · Codex gpt-5\.6-sol · low reasoning/ : /Luna research · Claude /);
+    assert.equal(calls[0].provider, primary);
     assert.equal(calls[0].tier, "t1");
     assert.equal(calls[0].readOnly, true);
     const history = await (await fetch(`${base}/api/chat/history`)).json() as { messages: Array<{ role: string; text: string }> };

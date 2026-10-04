@@ -29,3 +29,10 @@ test("the deterministic router reserves high reasoning for difficult work", () =
   assert.equal(routeIntentTier("review this PR and identify correctness and security issues"), "t2");
   assert.equal(routeIntentTier("debug the production incident and find the root cause"), "t2");
 });
+
+test("Claude-primary deep-work prompts route to t2 and routine work to t1 (no provider-specific routing)", () => {
+  // routeIntentTier is provider-agnostic; HenryAgent.run uses it for Claude as well as Codex.
+  assert.equal(routeIntentTier("investigate the production incident and find the root cause"), "t2");
+  assert.equal(routeIntentTier("hi"), "t0");
+  assert.equal(routeIntentTier("draft a short weekly update from these notes"), "t1");
+});

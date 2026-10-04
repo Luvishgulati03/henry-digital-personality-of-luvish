@@ -141,16 +141,16 @@ export class LunaOrchestrator {
 
   /**
    * Starts long research on the next microtask so the caller can render/send
-   * the acknowledgement before any provider event arrives. Pinning Codex+t1
-   * resolves to the configured gpt-5.6-sol model with low reasoning effort. The pin
+   * the acknowledgement before any provider event arrives. Pinning the configured
+   * primary provider + t1 resolves to that provider's research model. The pin
    * is a model preference, not a billing decision, so it is soft: an out-of-quota
-   * Codex hands the research to Claude instead of failing the report.
+   * primary hands the research to the other provider instead of failing the report.
    */
   dispatchAndReport(task: string, options: Omit<DispatchOptions, "tier" | "provider" | "pin" | "allowEdits"> = {}): DispatchReportHandle {
     const completion = Promise.resolve().then(() => this.dispatch("research", task, {
       ...options,
       allowEdits: false,
-      provider: "codex",
+      provider: this.config.provider,
       pin: "soft",
       tier: "t1",
     }));

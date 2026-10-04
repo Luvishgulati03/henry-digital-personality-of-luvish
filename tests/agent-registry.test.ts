@@ -14,9 +14,10 @@ function fakeMemory(): HenryMemory {
   return { remember: async () => "mem-id" } as unknown as HenryMemory;
 }
 
-async function setup(): Promise<{ luna: LunaOrchestrator; runnerStub: { run: (...args: unknown[]) => Promise<RunResult> } }> {
+async function setup(provider?: "codex" | "claude"): Promise<{ luna: LunaOrchestrator; runnerStub: { run: (...args: unknown[]) => Promise<RunResult> } }> {
   const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-registry-"));
   const config = loadConfig(rootDir);
+  if (provider) config.provider = provider;
   const activity = new ActivityLog(config.activityPath);
   await activity.init();
   const luna = new LunaOrchestrator(config, activity, fakeMemory());
@@ -140,9 +141,9 @@ test("registry: changesSince reports new entries once and only once", () => {
   assert.equal(fourth.entries[0].status, "done");
 });
 
-test("dispatch-and-report acknowledges immediately and pins research to Sol's low tier", async () => {
+for (const primary of ["codex", "claude"] as const) test(`dispatch-and-report acknowledges immediately and pins research to the configured primary (${primary}) at t1`, async () => {
   setSharedAgentRegistry(new AgentRegistry());
-  const { luna, runnerStub } = await setup();
+  const { luna, runnerStub } = await setup(primary);
   let resolveRun!: (value: RunResult) => void;
   const calls: Array<{ prompt: string; options: Record<string, unknown> }> = [];
   runnerStub.run = (prompt: unknown, options: unknown) => {
@@ -155,10 +156,11 @@ test("dispatch-and-report acknowledges immediately and pins research to Sol's lo
   assert.equal(calls.length, 0, "the caller gets one render/send turn before dispatch starts");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].options.provider, "codex");
+  assert.equal(calls[0].options.provider, primary);
+  assert.equal(calls[0].options.pin, "soft");
   assert.equal(calls[0].options.tier, "t1");
   assert.equal(calls[0].options.role, "research");
   assert.equal(calls[0].options.readOnly, true);
-  resolveRun({ runId: "research-1", provider: "codex", response: "Report ready.", exitCode: 0, durationMs: 1, events: [] });
+  resolveRun({ runId: "research-1", provider: primary, response: "Report ready.", exitCode: 0, durationMs: 1, events: [] });
   assert.equal((await handle.completion).response, "Report ready.");
 });
