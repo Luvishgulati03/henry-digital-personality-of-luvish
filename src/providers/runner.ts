@@ -15,9 +15,11 @@ import { notifyReminder, type ReminderNotifier } from "../reminders/service.ts";
 import { readSettings } from "../util/settings.ts";
 import {
   CAPABILITY_FILE,
-  claudeGmailSendTools,
+  claudeGmailDeniedTools,
   codexVoiceTurnOverrides,
   describeClaudeGmail,
+  ensureClaudeGmailMcpConfig,
+  gmailAccessFor,
   gmailToolAccess,
   readCapabilities,
   recordClaudeInit,
@@ -53,6 +55,11 @@ export interface RunOptions {
   pin?: "hard" | "soft";
   /** A connector the run cannot work without; a CLI that cannot prove it is skipped. */
   connector?: ConnectorName;
+  /**
+   * A Claude `--mcp-config` file for this run. A `connector: "gmail"` run defaults to the
+   * Henry-owned Gmail MCP config (capabilities.ts ensureClaudeGmailMcpConfig). Codex ignores it.
+   */
+  mcpConfigPath?: string;
   cwd?: string;
   role?: string;
   readOnly?: boolean;
@@ -232,6 +239,8 @@ export function claudeArgs(
     streamJson?: boolean;
     allowedTools?: string[];
     disallowedTools?: string[];
+    /** A `--mcp-config` file to load on top of the user's own MCP servers. */
+    mcpConfigPath?: string;
   } = {},
 ): string[] {
   const model = options.tier === "t0"
@@ -245,15 +254,17 @@ export function claudeArgs(
     ? ["--verbose", "--output-format", "stream-json", ...(options.jsonSchema ? ["--json-schema", options.jsonSchema] : [])]
     : [];
   const denied = options.disallowedTools ?? [];
+  // --mcp-config is variadic: it is always followed by another flag below, never by the prompt.
+  const mcp = options.mcpConfigPath ? ["--mcp-config", options.mcpConfigPath] : [];
   if (options.readOnly) {
     return [
-      ...head, ...streamed,
+      ...head, ...streamed, ...mcp,
       "--permission-mode", "dontAsk",
       "--allowedTools", [...CLAUDE_READ_ONLY_TOOLS, ...(options.allowedTools ?? [])].join(","),
       "--disallowedTools", [...CLAUDE_WRITE_TOOLS, ...denied].join(","),
     ];
   }
-  return [...head, ...streamed, "--dangerously-skip-permissions", ...(denied.length ? ["--disallowedTools", denied.join(",")] : [])];
+  return [...head, ...streamed, ...mcp, "--dangerously-skip-permissions", ...(denied.length ? ["--disallowedTools", denied.join(",")] : [])];
 }
 
 export function buildProviderArgs(
@@ -266,7 +277,7 @@ export function buildProviderArgs(
     claudeModel?: string; claudeT0Model?: string; claudeT2Model?: string; session?: { id: string; fresh: boolean };
     outputSchemaPath?: string;
     claudeJsonSchema?: string; claudeStreamJson?: boolean;
-    claudeAllowedTools?: string[]; claudeDisallowedTools?: string[];
+    claudeAllowedTools?: string[]; claudeDisallowedTools?: string[]; claudeMcpConfigPath?: string;
     codexExtraConfig?: string[];
   },
 ): string[] {
@@ -278,6 +289,7 @@ export function buildProviderArgs(
       t0Model: options.claudeT0Model, t2Model: options.claudeT2Model, session: options.session,
       jsonSchema: options.claudeJsonSchema, streamJson: options.claudeStreamJson,
       allowedTools: options.claudeAllowedTools, disallowedTools: options.claudeDisallowedTools,
+      mcpConfigPath: options.claudeMcpConfigPath,
     });
 }
 
@@ -635,6 +647,11 @@ export class ProviderRunner {
     catch { return ""; }
   }
 
+  /** The configured primary provider (live: follows `henry provider <name>`). */
+  primaryProvider(): ProviderName {
+    return this.config.provider;
+  }
+
   /** Peek/create the session a surfaced run() will use — lets callers slim resumed prompts. */
   acquireSession(surface: string, provider?: ProviderName): { id: string; fresh: boolean; provider: ProviderName } {
     const p = provider || this.config.provider;
@@ -733,15 +750,18 @@ export class ProviderRunner {
     // is the long-standing default; Claude's must be proven by its own headless init event, or a
     // model without the tool would answer "no matching mail" and be believed.
     const capabilityFile = this.capabilitiesPath();
-    const gmailAccess = options.connector === "gmail" ? (options.readOnly ? "read" as const : "draft" as const) : undefined;
-    const claudeGmail = gmailAccess ? readCapabilities(capabilityFile).claude?.gmail : undefined;
-    const claudeTools = gmailAccess ? gmailToolAccess(claudeGmail, gmailAccess) : undefined;
-    // VOICE RAIL (connectors): a voice turn's Codex run loses every sending connector tool, and
-    // its Claude run is denied the Gmail send tools its cached init proof lists. The env flag
-    // (execute()) covers Henry's own approve/send paths; this covers the connector itself.
+    // VOICE RAIL (connectors): a voice turn's Codex run loses every sending connector tool. The
+    // env flag (execute()) covers Henry's own approve/send paths; this covers the connector itself.
     const voiceTurn = !options.publicTurn && (options.voiceTurn === true || isVoiceTurn());
     const codexVoiceConfig = voiceTurn ? codexVoiceTurnOverrides(this.readCodexConfig()) : undefined;
-    const claudeVoiceDenied = voiceTurn ? claudeGmailSendTools(readCapabilities(capabilityFile).claude?.gmail) : [];
+    // Gmail access levels (capabilities.ts): "send" only for the approved-send role, never on a
+    // voice turn. Every other Claude run is denied the delivering Gmail tools — probed names plus
+    // a static fallback when the cache is empty.
+    const gmailAccess = gmailAccessFor(options, { voiceTurn });
+    const claudeGmail = readCapabilities(capabilityFile).claude?.gmail;
+    const claudeTools = gmailAccess ? gmailToolAccess(claudeGmail, gmailAccess) : undefined;
+    const claudeDenied = claudeGmailDeniedTools(claudeGmail, gmailAccess, claudeTools);
+    const claudeMcpConfig = options.mcpConfigPath ?? (gmailAccess ? ensureClaudeGmailMcpConfig(this.config.dataDir) : undefined);
     const connectorNote = gmailAccess && !claudeTools && candidates.includes("claude") ? describeClaudeGmail(claudeGmail) : undefined;
     const sequence = connectorNote ? candidates.filter((provider) => provider !== "claude") : candidates;
 
@@ -821,7 +841,8 @@ export class ProviderRunner {
           ? publicClaudeArgs(prompt, options.publicTurn.systemPrompt, { model: publicModel })
           : publicCodexArgs(`${options.publicTurn.systemPrompt}\n\n${prompt}`, { model: publicModel, effort: "low" }))
         : buildProviderArgs(provider, prompt, {
-        readOnly: options.readOnly === true,
+        // An approved send on Claude runs under dontAsk with its exact allowlist: no shell, no edits.
+        readOnly: options.readOnly === true || (provider === "claude" && gmailAccess === "send"),
         tier: options.tier,
         role: options.role,
         codexModel: this.config.codexModel,
@@ -839,9 +860,8 @@ export class ProviderRunner {
           claudeJsonSchema: options.outputSchemaPath ? compactSchema(options.outputSchemaPath) : undefined,
           claudeStreamJson: options.connector !== undefined,
           claudeAllowedTools: claudeTools?.allowed,
-          claudeDisallowedTools: claudeTools || claudeVoiceDenied.length
-            ? [...new Set([...(claudeTools?.denied ?? []), ...claudeVoiceDenied])]
-            : undefined,
+          claudeDisallowedTools: claudeDenied.length ? claudeDenied : undefined,
+          claudeMcpConfigPath: claudeMcpConfig,
         } : { codexExtraConfig: codexVoiceConfig }),
       });
       const route = resolveProviderRoute(provider, {
