@@ -6,7 +6,9 @@ import {
   sharedAdmissionController,
   setSharedAdmissionController,
   type MemoryPressureLevel,
+  admissionLimitsFromEnv,
 } from "../src/orchestration/admission.ts";
+import type { DispatchTier } from "../src/types.ts";
 
 function controller(pressure: () => MemoryPressureLevel, options: { maxConcurrent?: number; maxHeavy?: number } = {}): AdmissionController {
   return new AdmissionController({
@@ -17,8 +19,8 @@ function controller(pressure: () => MemoryPressureLevel, options: { maxConcurren
   });
 }
 
-async function admit(admission: AdmissionController, provider: "codex" | "claude", timeoutMs = 1_000) {
-  return await admission.waitForSlot({ provider, timeoutMs });
+async function admit(admission: AdmissionController, provider: "codex" | "claude", timeoutMs = 1_000, tier?: DispatchTier) {
+  return await admission.waitForSlot({ provider, tier, timeoutMs });
 }
 
 test("admission grants up to two concurrent slots and blocks the third", async () => {
@@ -44,16 +46,16 @@ test("admission grants up to two concurrent slots and blocks the third", async (
   assert.equal(admission.runningCount, 0);
 });
 
-test("only one heavy (claude) subprocess runs at a time", async () => {
+test("only one heavy (t2) subprocess runs at a time", async () => {
   const admission = controller(() => "ok");
-  const heavy = await admit(admission, "claude");
+  const heavy = await admit(admission, "claude", 1_000, "t2");
   assert.equal(heavy.admitted, true);
 
   const light = await admit(admission, "codex");
   assert.equal(light.admitted, true, "a light worker may pair with the heavy one");
 
   let secondHeavyDone = false;
-  const secondHeavy = admit(admission, "claude").then((decision) => { secondHeavyDone = true; return decision; });
+  const secondHeavy = admit(admission, "codex", 1_000, "t2").then((decision) => { secondHeavyDone = true; return decision; });
   if (light.admitted) light.slot.release();
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(secondHeavyDone, false, "second heavy worker waits even with a free general slot");
@@ -62,6 +64,33 @@ test("only one heavy (claude) subprocess runs at a time", async () => {
   const decision = await secondHeavy;
   assert.equal(decision.admitted, true);
   if (decision.admitted) decision.slot.release();
+});
+
+test("admission is provider-neutral: two ordinary claude runs share the pool", async () => {
+  // With Claude as the primary brain, "claude = heavy" serialised every turn behind the last.
+  const admission = controller(() => "ok");
+  const first = await admit(admission, "claude", 1_000, "t1");
+  const second = await admit(admission, "claude");
+  assert.equal(first.admitted, true);
+  assert.equal(second.admitted, true, "a second t1 claude run is not queued behind the first");
+  assert.equal(admission.snapshot().heavyRunning, 0);
+  // An explicit heavy flag still counts, whatever the tier.
+  const flagged = await admission.waitForSlot({ provider: "codex", tier: "t0", heavy: true, timeoutMs: 50 });
+  assert.equal(flagged.admitted, false, "pool is full");
+  if (first.admitted) first.slot.release();
+  if (second.admitted) second.slot.release();
+  const again = await admission.waitForSlot({ provider: "codex", tier: "t0", heavy: true, timeoutMs: 1_000 });
+  assert.equal(again.admitted && again.slot.heavy, true);
+  if (again.admitted) again.slot.release();
+});
+
+test("admission ceilings come from the environment, clamped for an 8 GB machine", () => {
+  assert.deepEqual(admissionLimitsFromEnv({}), { maxConcurrent: 2, maxHeavy: 1 });
+  assert.deepEqual(admissionLimitsFromEnv({ HENRY_MAX_CONCURRENT_RUNS: "3", HENRY_MAX_HEAVY_RUNS: "2" }), { maxConcurrent: 3, maxHeavy: 2 });
+  assert.deepEqual(admissionLimitsFromEnv({ HENRY_MAX_CONCURRENT_RUNS: "1", HENRY_MAX_HEAVY_RUNS: "4" }), { maxConcurrent: 1, maxHeavy: 1 }, "heavy never exceeds the pool");
+  assert.deepEqual(admissionLimitsFromEnv({ HENRY_MAX_CONCURRENT_RUNS: "0" }), { maxConcurrent: 2, maxHeavy: 1 }, "zero is invalid, not 'unlimited'");
+  assert.deepEqual(admissionLimitsFromEnv({ HENRY_MAX_CONCURRENT_RUNS: "two" }), { maxConcurrent: 2, maxHeavy: 1 });
+  assert.equal(admissionLimitsFromEnv({ HENRY_MAX_CONCURRENT_RUNS: "500" }).maxConcurrent, 8);
 });
 
 test("queue is served first-in-first-out", async () => {
@@ -176,7 +205,7 @@ test("the shared controller is a process-wide singleton every runner can reach",
 
 test("snapshot reports live pool state for the dashboard", async () => {
   const admission = controller(() => "ok");
-  const slot = await admit(admission, "claude");
+  const slot = await admit(admission, "claude", 1_000, "t2");
   const snapshot = admission.snapshot();
   assert.equal(snapshot.running, 1);
   assert.equal(snapshot.heavyRunning, 1);

@@ -65,6 +65,17 @@ export interface RunOptions {
   /** Codex structured-output schema. Unsupported providers ignore this option. */
   outputSchemaPath?: string;
   /**
+   * Claude only: an MCP config file to load EXCLUSIVELY (`--mcp-config <path> --strict-mcp-config`),
+   * e.g. a connector run bringing its own Gmail server. Codex ignores it.
+   */
+  mcpConfigPath?: string;
+  /**
+   * Claude only: a background run that needs neither MCP servers nor the operator's user-level
+   * settings/skills starts lean (`--strict-mcp-config --setting-sources project,local`). Ignored
+   * on a connector run unless `mcpConfigPath` supplies the connector. Codex ignores it.
+   */
+  lean?: boolean;
+  /**
    * The run serves a voice-originated turn. The child (and everything it spawns) gets
    * HENRY_VOICE_TURN=1, which makes every approve/claim/execute/send path refuse in code
    * (src/guardrails.ts), and the provider's mail connector loses its sending tools. A process
@@ -195,65 +206,185 @@ export function codexArgs(
   ];
 }
 
-/** Claude tier defaults, used when a deployment names no model of its own. */
+/**
+ * Claude tier defaults, used when a deployment names no model of its own. t1 is explicit so a
+ * Henry run never inherits whatever model the operator picked for their own interactive Claude
+ * (~/.claude/settings.json) — the Claude counterpart of pinning Sol on the Codex seat.
+ */
 export const CLAUDE_T0_MODEL = "haiku";
+export const CLAUDE_T1_MODEL = "sonnet";
 export const CLAUDE_T2_MODEL = "opus";
+
+/** The installed CLI's `--effort` levels (claude --help, v2.1.258). */
+export const CLAUDE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type ClaudeEffort = typeof CLAUDE_EFFORT_LEVELS[number];
+export type ClaudeEfforts = Partial<Record<DispatchTier, ClaudeEffort>>;
+/**
+ * Per-tier reasoning effort, mirroring Codex's forced `model_reasoning_effort` (t0/t1 low, t2
+ * high). Claude t1 is `medium`: measured live 2026-10-04 on sonnet, medium was no slower than low
+ * (first text 4.6s/4.6s vs 5.6s/4.3s, total 6.7s/5.9s vs 8.7s/6.7s) and low visibly second-guessed
+ * itself mid-answer. Absent tier = t1, exactly as on the Codex seat.
+ */
+export const CLAUDE_DEFAULT_EFFORTS: Record<DispatchTier, ClaudeEffort> = { t0: "low", t1: "medium", t2: "high" };
+
+/** Claude's per-role models for the job pipeline, mirroring CODEX_JOB_ROLE_MODELS. */
+export const CLAUDE_RESUME_TAILOR_MODEL = "sonnet";
+export const CLAUDE_APPLICATION_REVIEW_MODEL = "sonnet";
+export const CLAUDE_APPLICATION_MANAGER_MODEL = "sonnet";
+const CLAUDE_JOB_ROLE_MODELS = {
+  "resume-tailor": { key: "claudeResumeTailorModel", fallback: CLAUDE_RESUME_TAILOR_MODEL },
+  "application-review": { key: "claudeApplicationReviewModel", fallback: CLAUDE_APPLICATION_REVIEW_MODEL },
+  "application-manager": { key: "claudeApplicationManagerModel", fallback: CLAUDE_APPLICATION_MANAGER_MODEL },
+} as const;
+
+/** Claude knobs that live outside HenryConfig: tier efforts and job-role models (HENRY_CLAUDE_*). */
+export interface ClaudeTuning {
+  efforts: ClaudeEfforts;
+  claudeResumeTailorModel?: string;
+  claudeApplicationReviewModel?: string;
+  claudeApplicationManagerModel?: string;
+}
+
+function effortValue(value: string | undefined): ClaudeEffort | undefined {
+  const normalized = value?.trim().toLowerCase();
+  return (CLAUDE_EFFORT_LEVELS as readonly string[]).includes(normalized ?? "") ? normalized as ClaudeEffort : undefined;
+}
+
+/**
+ * Reads the Claude tuning env: HENRY_CLAUDE_EFFORT (t1/default), HENRY_CLAUDE_T0_EFFORT,
+ * HENRY_CLAUDE_T2_EFFORT, and HENRY_CLAUDE_{RESUME_TAILOR,APPLICATION_REVIEW,APPLICATION_MANAGER}_MODEL.
+ * An unknown effort value is ignored (the tier default stands) rather than handed to the CLI,
+ * which would reject the whole run.
+ */
+export function claudeTuningFromEnv(env: NodeJS.ProcessEnv = process.env): ClaudeTuning {
+  const read = (name: string): string | undefined => (env[`HENRY_${name}`] ?? env[`LAVU_${name}`])?.trim() || undefined;
+  const efforts: ClaudeEfforts = {};
+  const t0 = effortValue(read("CLAUDE_T0_EFFORT"));
+  const t1 = effortValue(read("CLAUDE_EFFORT"));
+  const t2 = effortValue(read("CLAUDE_T2_EFFORT"));
+  if (t0) efforts.t0 = t0;
+  if (t1) efforts.t1 = t1;
+  if (t2) efforts.t2 = t2;
+  return {
+    efforts,
+    claudeResumeTailorModel: read("CLAUDE_RESUME_TAILOR_MODEL"),
+    claudeApplicationReviewModel: read("CLAUDE_APPLICATION_REVIEW_MODEL"),
+    claudeApplicationManagerModel: read("CLAUDE_APPLICATION_MANAGER_MODEL"),
+  };
+}
 
 /** Built-in tools a read-only Claude run may use: look, search, fetch — never mutate. */
 export const CLAUDE_READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"];
 /** Denied outright on read-only runs, on top of dontAsk's allowlist. */
-export const CLAUDE_WRITE_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit"];
+export const CLAUDE_WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"];
+
+/** Henry's own CLI subcommands that only read (status, recall, listings). Never approve/send/remember. */
+const HENRY_READ_COMMANDS = [
+  "status", "memory search", "remind list", "approve list", "schedule list", "schedule status",
+  "knowledge search", "knowledge stats", "mailwatch status", "workflow list",
+];
+/**
+ * The narrow read-only shell a read-only Claude run gets — parity with Codex's read-only sandbox,
+ * which still lets the model run shell reads. Claude permission-rule syntax (`Bash(prefix:*)` is a
+ * prefix match), verified live against CLI v2.1.258 under `dontAsk` on 2026-10-04:
+ *   allowed: `git status --short`, `git log --oneline -1`, `git diff --stat`, `ls`, `ls -la`;
+ *   denied:  `touch x`, `ls > out.txt`, `ls; touch b`, `ls && touch c`, `ls $(touch e)` — the CLI
+ *            checks every subcommand and redirection, so a read prefix cannot smuggle a write.
+ * Nothing here writes, sends, or talks to the network.
+ */
+export const CLAUDE_READ_ONLY_BASH = [
+  "Bash(git status:*)", "Bash(git log:*)", "Bash(git diff:*)", "Bash(git show:*)",
+  "Bash(git rev-parse:*)", "Bash(git blame:*)", "Bash(git branch --show-current)", "Bash(git remote -v)",
+  "Bash(ls)", "Bash(ls:*)", "Bash(pwd)",
+  ...HENRY_READ_COMMANDS.flatMap((command) => [
+    `Bash(npx tsx src/cli.ts ${command}:*)`, `Bash(henry ${command}:*)`, `Bash(node bin/henry.mjs ${command}:*)`,
+  ]),
+];
+/**
+ * The one write hole in the read prefixes above: `git log/diff/show --output=<file>` writes a
+ * file, and the live probe confirmed `Bash(git log:*)` alone allows it. Deny wins over allow.
+ */
+export const CLAUDE_READ_ONLY_BASH_DENY = [
+  "Bash(git log *--output*)", "Bash(git diff *--output*)", "Bash(git show *--output*)",
+];
 
 /**
  * Claude argv for one dispatch (subscription CLI — never the API).
- * t0 → the t0 worker, t2 → the deep specialist, t1/absent → the configured model
- * or the CLI's own default.
+ * t0 → the t0 worker, t2 → the deep specialist, t1/absent → the configured model or sonnet.
+ * Every dispatch carries `--effort` for its tier (CLAUDE_DEFAULT_EFFORTS, overridable), the
+ * counterpart of Codex's forced model_reasoning_effort.
  *
  * The tier models are parameters rather than literals for the same reason the Codex
  * side takes them: which model serves a tier is a DEPLOYMENT decision, so moving the
- * brain back to the Claude seat stays a config change and never a code change. The
- * defaults reproduce the previous hardcoded haiku/opus behaviour exactly.
+ * brain to the Claude seat stays a config change and never a code change.
  *
  * A writable run is the prompt followed by `--dangerously-skip-permissions`, which is
  * how the agent edits files on Luvish's machine. A read-only run is Claude's equivalent of
- * Codex's read-only sandbox: `dontAsk` denies every tool not on the read allowlist, and the
- * write tools are denied by name as well (verified live 2026-09-13: a write request is refused).
+ * Codex's read-only sandbox: `dontAsk` denies every tool not on the read allowlist (which holds
+ * a narrow read-only shell, CLAUDE_READ_ONLY_BASH), and the write tools are denied by name as
+ * well (verified live 2026-09-13: a write request is refused).
  * Tool lists are comma-joined single arguments placed after the prompt, because the CLI's
  * variadic tool flags would otherwise swallow the prompt as a tool name.
+ *
+ * `lean` trims startup for background runs that need neither MCP servers nor the operator's
+ * user-level settings/skills: `--strict-mcp-config` (no MCP servers; measured live: first text
+ * 5.4s → 3.3s, the MCP handshakes) and `--setting-sources project,local`. `mcpConfigPath` loads
+ * exactly that MCP config, strictly — the hook a connector run uses to bring its own server.
  */
 export function claudeArgs(
   prompt: string,
   options: {
     readOnly?: boolean; tier?: DispatchTier; model?: string; t0Model?: string; t2Model?: string;
     session?: { id: string; fresh: boolean };
+    /** Per-tier effort overrides; unset tiers use CLAUDE_DEFAULT_EFFORTS. */
+    efforts?: ClaudeEfforts;
     /** Compact JSON Schema text — the Claude counterpart of Codex's --output-schema. */
     jsonSchema?: string;
-    /** Stream JSON even without a schema, so the init event can prove a connector. */
+    /** Stream JSON even without a schema (events for streaming, tool-start, init proof). */
     streamJson?: boolean;
+    /** Also stream text deltas (interactive surfaces). Only meaningful with stream-json. */
+    includePartialMessages?: boolean;
     allowedTools?: string[];
     disallowedTools?: string[];
+    /** Skip MCP servers and user-level settings for a background run. */
+    lean?: boolean;
+    /** Load exactly this MCP config (`--mcp-config <path> --strict-mcp-config`). */
+    mcpConfigPath?: string;
   } = {},
 ): string[] {
   const model = options.tier === "t0"
     ? (options.t0Model || CLAUDE_T0_MODEL)
     : options.tier === "t2"
       ? (options.t2Model || CLAUDE_T2_MODEL)
-      : options.model;
+      : (options.model || CLAUDE_T1_MODEL);
+  const tier: DispatchTier = options.tier ?? "t1";
+  const effort = options.efforts?.[tier] ?? CLAUDE_DEFAULT_EFFORTS[tier];
   const session = options.session ? sessionArgs("claude", options.session).claudeArgs : [];
-  const head = ["-p", ...(model ? ["--model", model] : []), ...session, prompt];
-  const streamed = options.jsonSchema || options.streamJson
-    ? ["--verbose", "--output-format", "stream-json", ...(options.jsonSchema ? ["--json-schema", options.jsonSchema] : [])]
+  const head = ["-p", "--model", model, "--effort", effort, ...session, prompt];
+  const json = Boolean(options.jsonSchema || options.streamJson);
+  const streamed = json
+    ? [
+      "--verbose", "--output-format", "stream-json",
+      ...(options.includePartialMessages ? ["--include-partial-messages"] : []),
+      ...(options.jsonSchema ? ["--json-schema", options.jsonSchema] : []),
+    ]
     : [];
+  // --mcp-config is variadic: --strict-mcp-config right after it ends the list.
+  const mcp = options.mcpConfigPath
+    ? ["--mcp-config", options.mcpConfigPath, "--strict-mcp-config"]
+    : options.lean ? ["--strict-mcp-config"] : [];
+  const lean = options.lean ? ["--setting-sources", "project,local"] : [];
+  const tail = [...streamed, ...mcp, ...lean];
   const denied = options.disallowedTools ?? [];
   if (options.readOnly) {
     return [
-      ...head, ...streamed,
+      ...head, ...tail,
       "--permission-mode", "dontAsk",
-      "--allowedTools", [...CLAUDE_READ_ONLY_TOOLS, ...(options.allowedTools ?? [])].join(","),
-      "--disallowedTools", [...CLAUDE_WRITE_TOOLS, ...denied].join(","),
+      "--allowedTools", [...CLAUDE_READ_ONLY_TOOLS, ...CLAUDE_READ_ONLY_BASH, ...(options.allowedTools ?? [])].join(","),
+      "--disallowedTools", [...CLAUDE_WRITE_TOOLS, ...CLAUDE_READ_ONLY_BASH_DENY, ...denied].join(","),
     ];
   }
-  return [...head, ...streamed, "--dangerously-skip-permissions", ...(denied.length ? ["--disallowedTools", denied.join(",")] : [])];
+  return [...head, ...tail, "--dangerously-skip-permissions", ...(denied.length ? ["--disallowedTools", denied.join(",")] : [])];
 }
 
 export function buildProviderArgs(
@@ -264,9 +395,12 @@ export function buildProviderArgs(
     codexModel?: string; codexT0Model?: string; codexT2Model?: string;
     codexResumeTailorModel?: string; codexApplicationReviewModel?: string; codexApplicationManagerModel?: string;
     claudeModel?: string; claudeT0Model?: string; claudeT2Model?: string; session?: { id: string; fresh: boolean };
+    claudeResumeTailorModel?: string; claudeApplicationReviewModel?: string; claudeApplicationManagerModel?: string;
+    claudeEfforts?: ClaudeEfforts;
     outputSchemaPath?: string;
-    claudeJsonSchema?: string; claudeStreamJson?: boolean;
+    claudeJsonSchema?: string; claudeStreamJson?: boolean; claudeIncludePartialMessages?: boolean;
     claudeAllowedTools?: string[]; claudeDisallowedTools?: string[];
+    claudeLean?: boolean; claudeMcpConfigPath?: string;
     codexExtraConfig?: string[];
   },
 ): string[] {
@@ -276,8 +410,11 @@ export function buildProviderArgs(
     : claudeArgs(prompt, {
       readOnly: options.readOnly, tier: route.tier, model: route.model,
       t0Model: options.claudeT0Model, t2Model: options.claudeT2Model, session: options.session,
+      efforts: options.claudeEfforts,
       jsonSchema: options.claudeJsonSchema, streamJson: options.claudeStreamJson,
+      includePartialMessages: options.claudeIncludePartialMessages,
       allowedTools: options.claudeAllowedTools, disallowedTools: options.claudeDisallowedTools,
+      lean: options.claudeLean, mcpConfigPath: options.claudeMcpConfigPath,
     });
 }
 
@@ -309,6 +446,27 @@ export function finalClaudeResult(events: ProviderEvent[]): { response: string; 
   return undefined;
 }
 
+/**
+ * The text of Claude's whole `assistant` messages, in order — the partial-result fallback when a
+ * stream-json run never reached its `result` event (envelope timeout, crash). Deliberately ignores
+ * `stream_event` text deltas: with --include-partial-messages every delta is repeated by the
+ * whole message, and collecting both would double the answer.
+ */
+export function claudeAssistantText(events: ProviderEvent[]): string {
+  const parts: string[] = [];
+  for (const event of events) {
+    const parsed = event.parsed;
+    if (parsed?.type !== "assistant") continue;
+    const content = (parsed.message as Record<string, unknown> | undefined)?.content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      const record = block as Record<string, unknown> | null;
+      if (record?.type === "text" && typeof record.text === "string" && record.text.trim()) parts.push(record.text.trim());
+    }
+  }
+  return parts.join("\n\n");
+}
+
 export interface ProviderRoute {
   tier?: DispatchTier;
   model?: string;
@@ -322,10 +480,16 @@ export function resolveProviderRoute(
     codexModel?: string; codexT0Model?: string; codexT2Model?: string;
     codexResumeTailorModel?: string; codexApplicationReviewModel?: string; codexApplicationManagerModel?: string;
     claudeModel?: string; claudeT0Model?: string; claudeT2Model?: string;
+    claudeResumeTailorModel?: string; claudeApplicationReviewModel?: string; claudeApplicationManagerModel?: string;
   },
 ): ProviderRoute {
-  if (provider === "codex" && isCodexJobRole(options.role)) {
+  if (provider === "codex" && isJobRole(options.role)) {
     const routing = CODEX_JOB_ROLE_MODELS[options.role];
+    return { tier: "t1", model: options[routing.key] || routing.fallback, roleModelOverride: true };
+  }
+  if (provider === "claude" && isJobRole(options.role)) {
+    // Same contract as the Codex job roles: the role picks the model and pins t1.
+    const routing = CLAUDE_JOB_ROLE_MODELS[options.role];
     return { tier: "t1", model: options[routing.key] || routing.fallback, roleModelOverride: true };
   }
   if (provider === "claude") {
@@ -333,7 +497,7 @@ export function resolveProviderRoute(
       ? options.claudeT0Model || CLAUDE_T0_MODEL
       : options.tier === "t2"
         ? options.claudeT2Model || CLAUDE_T2_MODEL
-        : options.claudeModel;
+        : options.claudeModel || CLAUDE_T1_MODEL;
     return { tier: options.tier, model, roleModelOverride: false };
   }
   const model = options.tier === "t0"
@@ -344,7 +508,8 @@ export function resolveProviderRoute(
   return { tier: options.tier, model, roleModelOverride: false };
 }
 
-function isCodexJobRole(role: string | undefined): role is CodexJobRole {
+/** The job-pipeline roles both seats route to role models (CODEX_/CLAUDE_JOB_ROLE_MODELS share keys). */
+function isJobRole(role: string | undefined): role is CodexJobRole {
   return role === "resume-tailor" || role === "application-review" || role === "application-manager";
 }
 
@@ -464,6 +629,7 @@ export async function execute(
       const claudeResult = provider === "claude" ? finalClaudeResult(events) : undefined;
       const response = (provider === "codex" && options.outputSchemaPath ? finalCodexAgentMessage(events) : undefined)
         ?? (claudeResult?.response || undefined)
+        ?? ((provider === "claude" ? claudeAssistantText(events) : "") || undefined)
         ?? (combined || raw);
       if (timedOut) {
         resolve({
@@ -489,11 +655,21 @@ export async function execute(
 const AUTH_FAILURE_SIGNATURES = [
   "not logged in",
   "please run /login",
+  "run /login",
   "run codex login",
+  "run claude auth login",
   "please login",
   "authentication required",
   "401 unauthorized",
   "token expired",
+  // Claude CLI wordings: an expired/revoked subscription OAuth token or a bad key surface as an
+  // API error the CLI reports as the run's (is_error) result.
+  "oauth token has expired",
+  "oauth token has been revoked",
+  "invalid api key",
+  "invalid bearer token",
+  "authentication_error",
+  "api error: 401",
 ];
 
 /**
@@ -512,6 +688,51 @@ export function isAuthFailureResponse(text: string): boolean {
   const short = trimmed.length < 200;
   return AUTH_FAILURE_SIGNATURES.some((signature) => lower.includes(signature) && (short || lower.startsWith(signature)));
 }
+
+/**
+ * True when a finished run failed because its CLI is logged out — on a clean exit (the body is the
+ * logout notice) AND on a failed one. Observed live 2026-10-04: a logged-out `claude -p` exits 1
+ * with "Not logged in · Please run /login" on stdout and nothing on stderr, and in stream-json mode
+ * that text is an `is_error` result. Evidence on a failed run is narrow on purpose — the CLI's own
+ * words, never a model's: Claude's is_error result, the error/stderr text, or a stdout body that
+ * carried no JSON events at all. An envelope timeout is never a logout.
+ */
+export function isAuthFailureRun(result: RunResult): boolean {
+  if (result.error === ENVELOPE_TIMEOUT_ERROR) return false;
+  const claude = result.provider === "claude" ? finalClaudeResult(result.events) : undefined;
+  if (result.exitCode === 0 && !claude?.isError) return isAuthFailureResponse(result.response);
+  if (claude?.isError) return isAuthFailureResponse(claude.response);
+  if (isAuthFailureResponse(result.error ?? "")) return true;
+  return !result.events.some((event) => event.parsed) && isAuthFailureResponse(result.response);
+}
+
+const CODEX_TOOL_ITEMS = new Set(["command_execution", "mcp_tool_call", "file_change", "web_search", "custom_tool_call"]);
+
+/** True when the run's events show the model calling a tool (Claude tool_use, a Codex tool item). */
+export function ranTools(events: ProviderEvent[]): boolean {
+  return events.some((event) => {
+    const parsed = event.parsed;
+    if (!parsed) return false;
+    if (parsed.type === "assistant") {
+      const content = (parsed.message as Record<string, unknown> | undefined)?.content;
+      return Array.isArray(content) && content.some((block) => {
+        const type = (block as Record<string, unknown> | null)?.type;
+        return type === "tool_use" || type === "server_tool_use";
+      });
+    }
+    if (parsed.type === "item.started" || parsed.type === "item.completed") {
+      const type = (parsed.item as Record<string, unknown> | undefined)?.type;
+      return typeof type === "string" && CODEX_TOOL_ITEMS.has(type);
+    }
+    return false;
+  });
+}
+
+/** The re-login command for each CLI, named in logout errors and notifications. */
+export const RELOGIN_COMMAND: Record<ProviderName, string> = {
+  codex: "codex login",
+  claude: "claude auth login",
+};
 
 /** Repeated background jobs (mailwatch, etc.) hitting the same expired session shouldn't spam banners. */
 const AUTH_NOTIFY_DEBOUNCE_MS = 10 * 60 * 1000;
@@ -800,6 +1021,31 @@ export class ProviderRunner {
     let last: RunResult | undefined;
     /** Set once the first CLI bails out, so the answer can be stamped with who actually ran. */
     let handoff: FailoverAnnotation | undefined;
+    const claudeTuning = claudeTuningFromEnv();
+    const routeModels = {
+      codexModel: this.config.codexModel,
+      codexT0Model: this.config.codexT0Model,
+      codexT2Model: this.config.codexT2Model,
+      codexResumeTailorModel: this.config.codexResumeTailorModel,
+      codexApplicationReviewModel: this.config.codexApplicationReviewModel,
+      codexApplicationManagerModel: this.config.codexApplicationManagerModel,
+      claudeModel: this.config.claudeModel,
+      claudeT0Model: this.config.claudeT0Model,
+      claudeT2Model: this.config.claudeT2Model,
+      claudeResumeTailorModel: claudeTuning.claudeResumeTailorModel,
+      claudeApplicationReviewModel: claudeTuning.claudeApplicationReviewModel,
+      claudeApplicationManagerModel: claudeTuning.claudeApplicationManagerModel,
+    };
+    // STREAMING: every Claude run speaks stream-json, as every Codex run speaks JSONL — the
+    // dashboard's token stream, the voice `gathering` tool-start signal, and the run timings all
+    // read events. Text deltas are added for live conversation surfaces (a surface session or a
+    // voice turn), where the first words matter; a schema run never streams partial JSON.
+    const claudePartial = Boolean(options.surface || voiceTurn) && !options.outputSchemaPath;
+    // LEAN: honoured only where it cannot remove something the run needs — a connector run keeps
+    // its MCP servers unless it brings its own config.
+    const claudeLean = options.lean === true && (!options.connector || Boolean(options.mcpConfigPath));
+    // A run without the operator's MCP servers proves nothing about their Gmail connector.
+    const claudeInitProvesGmail = Boolean(options.connector || options.outputSchemaPath) && (!claudeLean || Boolean(options.mcpConfigPath));
 
     for (let index = 0; index < order.length; index++) {
       const provider = order[index];
@@ -824,41 +1070,25 @@ export class ProviderRunner {
         readOnly: options.readOnly === true,
         tier: options.tier,
         role: options.role,
-        codexModel: this.config.codexModel,
-        codexT0Model: this.config.codexT0Model,
-        codexT2Model: this.config.codexT2Model,
-        codexResumeTailorModel: this.config.codexResumeTailorModel,
-        codexApplicationReviewModel: this.config.codexApplicationReviewModel,
-        codexApplicationManagerModel: this.config.codexApplicationManagerModel,
-        claudeModel: this.config.claudeModel,
-        claudeT0Model: this.config.claudeT0Model,
-        claudeT2Model: this.config.claudeT2Model,
+        ...routeModels,
         session,
         outputSchemaPath: options.outputSchemaPath,
         ...(provider === "claude" ? {
+          claudeEfforts: claudeTuning.efforts,
           claudeJsonSchema: options.outputSchemaPath ? compactSchema(options.outputSchemaPath) : undefined,
-          claudeStreamJson: options.connector !== undefined,
+          claudeStreamJson: true,
+          claudeIncludePartialMessages: claudePartial,
           claudeAllowedTools: claudeTools?.allowed,
           claudeDisallowedTools: claudeTools || claudeVoiceDenied.length
             ? [...new Set([...(claudeTools?.denied ?? []), ...claudeVoiceDenied])]
             : undefined,
+          claudeLean,
+          claudeMcpConfigPath: options.mcpConfigPath,
         } : { codexExtraConfig: codexVoiceConfig }),
       });
-      const route = resolveProviderRoute(provider, {
-        tier: options.tier,
-        role: options.role,
-        codexModel: this.config.codexModel,
-        codexT0Model: this.config.codexT0Model,
-        codexT2Model: this.config.codexT2Model,
-        codexResumeTailorModel: this.config.codexResumeTailorModel,
-        codexApplicationReviewModel: this.config.codexApplicationReviewModel,
-        codexApplicationManagerModel: this.config.codexApplicationManagerModel,
-        claudeModel: this.config.claudeModel,
-        claudeT0Model: this.config.claudeT0Model,
-        claudeT2Model: this.config.claudeT2Model,
-      });
+      const route = resolveProviderRoute(provider, { tier: options.tier, role: options.role, ...routeModels });
       const cwd = options.cwd || this.config.rootDir;
-      const decision = await this.admission.waitForSlot({ provider, timeoutMs: envelopeMs, label: options.role });
+      const decision = await this.admission.waitForSlot({ provider, tier: route.tier, timeoutMs: envelopeMs, label: options.role });
       const queued = decision.queuedMs >= QUEUE_NOTICE_MS;
 
       if (!decision.admitted) {
@@ -907,9 +1137,10 @@ export class ProviderRunner {
           return result;
         }
       }
-      if (provider === "claude" && !options.publicTurn) {
-        // Every stream-json Claude run re-proves its Gmail connector. A run that needed Gmail
-        // and could not reach it must not hand back an answer composed without the tool.
+      if (provider === "claude" && !options.publicTurn && claudeInitProvesGmail) {
+        // A connector or schema run re-proves the Gmail connector from its init event (the set of
+        // runs that streamed JSON before every Claude run did). A run that needed Gmail and could
+        // not reach it must not hand back an answer composed without the tool.
         const proven = recordClaudeInit(capabilityFile, result.events, at);
         if (gmailAccess && proven && !gmailToolAccess(proven, gmailAccess)) {
           const connectorError = describeClaudeGmail(proven);
@@ -925,11 +1156,11 @@ export class ProviderRunner {
           continue;
         }
       }
-      if (result.exitCode === 0 && isAuthFailureResponse(result.response)) {
-        // A clean exit with a "you're logged out" body is a FAILURE, not success — the caller
-        // must not mistake it for real output, and the next provider in sequence (if any) gets
-        // a turn exactly like a nonzero exit would trigger.
-        const authError = `${provider} session logged out — run \`codex login\` / \`claude\` to re-auth`;
+      if (isAuthFailureRun(result)) {
+        // A "you're logged out" body is a FAILURE, not success — on a clean exit or a failed one
+        // (a logged-out claude exits 1). The caller must not mistake it for real output, and the
+        // next provider in sequence (if any) gets a turn exactly like a nonzero exit would trigger.
+        const authError = `${provider} session logged out — run \`${RELOGIN_COMMAND[provider]}\` to re-auth`;
         result = { ...result, error: authError };
         last = result;
         // §6: logged out counts as UNAVAILABLE, not a crash loop. A SHORT cooldown stops every
@@ -946,11 +1177,22 @@ export class ProviderRunner {
         if (shouldNotifyAuthFailure(provider)) {
           const fallbackNote = next ? `Falling back to ${next}.` : "No fallback available.";
           void this.notifyFn(
-            `⚠️ ${provider} session logged out — run \`codex login\` (or \`claude\`) to re-auth. ${fallbackNote}`,
+            `⚠️ ${provider} session logged out — run \`${RELOGIN_COMMAND[provider]}\` to re-auth. ${fallbackNote}`,
             "Henry needs re-login",
           ).catch(() => undefined);
         }
         if (!next) break;
+        // A token can expire MID-RUN, after a writable run already ran tools: re-running that
+        // prompt on the other CLI could apply the work twice (same rule as the generic failure).
+        if (!options.readOnly && ranTools(result.events)) {
+          await this.activity.record(
+            "run.failed",
+            `${provider} logged out mid-run; not re-running a writable task on ${next}`,
+            { error: authError, partial: true },
+            { runId: result.runId, provider, role: options.role },
+          );
+          break;
+        }
         await this.recordFailover(provider, next, authError, undefined, options);
         handoff = { from: provider, to: next, reason: authError };
         continue;
@@ -959,7 +1201,9 @@ export class ProviderRunner {
       // 3pm" as the ANSWER and exiting 0. Only the (terse) body counts as evidence on a clean
       // exit — a stderr retry-warning on an otherwise successful run must never park a healthy
       // provider. A failed attempt gets the full evidence set (error + stderr + short stdout).
-      const answered = result.exitCode === 0 && result.response.trim().length > 0;
+      // A Claude `is_error` result is the CLI reporting a failure even on exit 0 — never an answer.
+      const claudeErrored = provider === "claude" && finalClaudeResult(result.events)?.isError === true;
+      const answered = result.exitCode === 0 && !claudeErrored && result.response.trim().length > 0;
       const detection = answered ? detectRunLimit({ response: result.response }, at) : this.classifyFailure(result, at);
       if (answered && detection.limited) result = { ...result, error: detection.reason ?? "provider limit reached" };
       last = result;

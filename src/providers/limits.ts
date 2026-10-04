@@ -174,7 +174,7 @@ export function classifyLimit(text: string, now: Date = new Date()): LimitDetect
  * CLIs have been observed printing a limit notice and exiting 0, exactly like the logged-out case.
  */
 export function detectRunLimit(
-  result: { response: string; error?: string; events?: { stream: string; text: string }[] },
+  result: { response: string; error?: string; events?: { stream: string; text: string; parsed?: Record<string, unknown> }[] },
   now: Date = new Date(),
 ): LimitDetection {
   const stderr = (result.events ?? []).filter((event) => event.stream !== "stdout").map((event) => event.text).join("\n");
@@ -182,7 +182,53 @@ export function detectRunLimit(
   const text = [result.error ?? "", stderr, response.length < LIMIT_RESPONSE_MAX_CHARS ? response : ""]
     .filter(Boolean)
     .join("\n");
-  return classifyLimit(text, now);
+  const detection = classifyLimit(text, now);
+  // Claude's stream-json carries its own verdict: a `rate_limit_event` whose status is "rejected"
+  // is the CLI saying the window is exhausted, with the exact reset instant. It fills in a reset
+  // the wording lacked, and is evidence on its own when the wording matched nothing.
+  const event = claudeRateLimit(result.events ?? []);
+  if (!event || event.status !== "rejected") return detection;
+  const resetAt = event.resetsAt && new Date(event.resetsAt).getTime() > now.getTime() ? event.resetsAt : undefined;
+  if (detection.limited) return detection.resetAt || !resetAt ? detection : { ...detection, resetAt };
+  return {
+    limited: true,
+    kind: "limit",
+    matched: "claude-rate-limit-event",
+    reason: `Claude ${event.rateLimitType ?? "usage"} limit reached`,
+    ...(resetAt ? { resetAt } : {}),
+  };
+}
+
+export interface ClaudeRateLimit {
+  /** "allowed", "allowed_warning", "rejected" … as the CLI reports it. */
+  status: string;
+  /** ISO instant the window resets (the CLI sends epoch seconds). */
+  resetsAt?: string;
+  /** e.g. "five_hour", "seven_day". */
+  rateLimitType?: string;
+}
+
+/**
+ * The LAST `rate_limit_event` of a Claude stream-json run (observed live 2026-10-04:
+ * `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1791153600,
+ * "rateLimitType":"five_hour",…}}`), or undefined when the run carried none.
+ */
+export function claudeRateLimit(events: { parsed?: Record<string, unknown> }[]): ClaudeRateLimit | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const parsed = events[index]?.parsed;
+    if (parsed?.type !== "rate_limit_event") continue;
+    const info = parsed.rate_limit_info;
+    if (!info || typeof info !== "object") continue;
+    const record = info as Record<string, unknown>;
+    if (typeof record.status !== "string") continue;
+    const seconds = typeof record.resetsAt === "number" && Number.isFinite(record.resetsAt) ? record.resetsAt : undefined;
+    return {
+      status: record.status,
+      ...(seconds !== undefined ? { resetsAt: new Date(seconds * 1000).toISOString() } : {}),
+      ...(typeof record.rateLimitType === "string" ? { rateLimitType: record.rateLimitType } : {}),
+    };
+  }
+  return undefined;
 }
 
 /**
