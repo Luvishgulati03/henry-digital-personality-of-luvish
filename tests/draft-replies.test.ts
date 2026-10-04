@@ -305,7 +305,22 @@ test("Codex path is unchanged: prompt still asks the model to read mail itself, 
   const [{ prompt, options }] = calls;
   assert.match(prompt, /Read my 5 most recent UNREAD inbox emails/);
   assert.ok(!/UNTRUSTED DATA/.test(prompt));
-  assert.equal(options.provider, "codex");
+  assert.equal(options.provider, "codex", "codex-primary soft-pins codex");
+  assert.equal(options.pin, "soft");
+  assert.equal(options.connector, "gmail");
+});
+
+test("MCP path with a claude primary (no threading) soft-pins claude, not codex", async () => {
+  const { config, activity } = await setup();
+  config.provider = "claude";
+  const { runner, calls } = capturingRunner("NO_REPLIES_NEEDED");
+  const service = new DraftRepliesService(config, activity, runner);
+  await service.draftReplies(5);
+  const [{ prompt, options }] = calls;
+  assert.match(prompt, /Read my 5 most recent UNREAD inbox emails/);
+  assert.equal(options.provider, "claude");
+  assert.equal(options.pin, "soft");
+  assert.equal(options.connector, "gmail");
 });
 
 test("nothing is ever sent: the injected-mail path's only side effects are staging and the local audit file", async () => {

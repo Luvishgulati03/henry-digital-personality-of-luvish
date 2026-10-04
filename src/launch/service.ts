@@ -159,7 +159,9 @@ export class LaunchCrewService {
       const prompt = [
         "You are Henry's competition-researcher (MASTER_PLAN.md section 6.3, phase 2 of the launch crew).",
         "Produce a competitor landscape and feature/positioning gap analysis for the product below.",
-        "IMPORTANT: this dispatch has no live web-search flag wired up (Codex --search is not currently passed by Henry's ProviderRunner). Reason from your trained knowledge, and explicitly and honestly flag in your output that this is not live-web-verified research.",
+        this.config.provider === "claude"
+          ? "Use WebSearch and WebFetch to research live competitors, and cite URL + date for every researched claim. Flag anything you could not verify on the live web."
+          : "IMPORTANT: this dispatch has no live web-search flag wired up (Codex --search is not currently passed by Henry's ProviderRunner). Reason from your trained knowledge, and explicitly and honestly flag in your output that this is not live-web-verified research.",
         "", "--- product ---", record.productSummary,
         "", "--- Luvish's answers ---", qaBlock,
       ].join("\n");

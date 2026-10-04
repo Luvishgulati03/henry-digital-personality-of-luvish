@@ -25,6 +25,7 @@ import { LinkedInDraftService } from "./social/linkedin.ts";
 import { LaunchCrewService } from "./launch/service.ts";
 import { XBrowserPostService } from "./social/x-browser.ts";
 import { readSettings, updateSettings } from "./util/settings.ts";
+import { providerDisplayName } from "./util/provider-label.ts";
 import { sendTelegram } from "./notify/telegram.ts";
 import { MailWatchService } from "./mailwatch/service.ts";
 import { StandupStore } from "./standup/store.ts";
@@ -205,7 +206,7 @@ export class HenryRuntime {
           void turn.completion.then(async (result) => {
             const report = result.exitCode === 0 && result.response.trim()
               ? result.response.trim()
-              : `Research failed: ${result.error ?? `Codex exited ${String(result.exitCode)}`}`;
+              : `Research failed: ${result.error ?? `${providerDisplayName(result.provider ?? this.config.provider)} exited ${String(result.exitCode)}`}`;
             const sent = await reportToTelegram(report);
             await this.activity.record(sent ? "run.completed" : "run.failed", sent ? "Telegram delivered Luna's research report" : "Telegram could not deliver Luna's research report", {
               telegram: true, dispatchReport: true, chars: report.length,
@@ -213,7 +214,7 @@ export class HenryRuntime {
           }).catch(async (error) => {
             const message = `Research failed: ${error instanceof Error ? error.message : String(error)}`;
             await reportToTelegram(message).catch(() => false);
-            await this.activity.record("run.failed", "Luna research dispatch threw", { telegram: true, dispatchReport: true, error: message }, { role: "research", provider: "codex" });
+            await this.activity.record("run.failed", "Luna research dispatch threw", { telegram: true, dispatchReport: true, error: message }, { role: "research", provider: this.config.provider });
           });
           return Promise.resolve(turn.acknowledgement);
         },

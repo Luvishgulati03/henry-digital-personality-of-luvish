@@ -38,6 +38,7 @@ import { LocalVoiceService, VoiceError, voiceConfigFromEnv, type VoiceLanguage }
 import { VoiceTranscriptStore, readVoiceSettings, updateVoiceSettings } from "../voice/transcripts.ts";
 import { isLookupRequest, isToolStart } from "../voice/intent.ts";
 import { readSettings, updateSettings } from "../util/settings.ts";
+import { researchWorkerLabel } from "../util/provider-label.ts";
 import { VENDOR_CACHE_CONTROL, createPublicSurface, isPublicPath, isPublicRequest, matchPublicRoute, trustedPublicOrigins, type PublicSurface, type PublicSurfaceDeps } from "../public/surface.ts";
 import { PublicLog } from "../public/log.ts";
 import type { TunnelStatusEvent } from "../remote/tunnel.ts";
@@ -1668,7 +1669,7 @@ export function startDashboard(runtime: HenryRuntime, options: DashboardOptions 
               // even an instant fake/worker cannot stream a report token first.
               sseWrite(response, "token", { text: `${turn.acknowledgement}\n\n` });
               if (voicePolicy) sseWrite(response, "spoken", { text: finalizeSpoken(turn.acknowledgement, voicePolicy, "working") });
-              sseWrite(response, "notice", { text: "Luna research · Codex gpt-5.6-sol · low reasoning" });
+              sseWrite(response, "notice", { text: `Luna research · ${researchWorkerLabel(runtime.config)}` });
             }
             const result = await turn.completion;
             if (result.limited) {
