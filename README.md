@@ -20,7 +20,7 @@ workflows, and approval history remain under the owner's control.
 
 - Remember durable preferences and decisions through Engram
 - Search a private knowledge base with local embeddings and source references
-- Use connected tools through Codex or Claude
+- Use connected tools through Claude (primary) or Codex (optional failover)
 - Run scheduled workflows and reminders
 - Coordinate bounded specialist agents through Luna
 - Support job research, tailored application material, and application tracking
@@ -54,7 +54,7 @@ steps.
 
 ## Set up your own agent
 
-Clone the repository, open it in Codex CLI, Claude Code, or Gemini CLI, and say:
+Clone the repository, open it in Claude Code, Codex CLI, or Gemini CLI, and say:
 
 ```text
 Set up this repository as my personal AI agent. Read AGENTS.md, CLAUDE.md,
@@ -70,7 +70,7 @@ The detailed paths are in [SETUP.md](SETUP.md), [BOOTSTRAP.md](BOOTSTRAP.md), an
 
 ## Manual start
 
-Requires Node 22 or newer and an authenticated Codex or Claude CLI.
+Requires Node 22 or newer and an authenticated Claude Code CLI (Codex CLI is optional failover).
 
 ```bash
 npm install

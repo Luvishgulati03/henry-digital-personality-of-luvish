@@ -29,6 +29,46 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/**
+ * TEST TEMP DIRECTORIES MUST NOT ACCUMULATE IN os.tmpdir().
+ *
+ * Every `henry-*` directory this test process creates (this preload's own, plus any test that calls
+ * fs.mkdtempSync / fs.promises.mkdtemp directly) is recorded and removed when the process exits.
+ * Only directories created by THIS process are ever removed. Tests that want an explicit handle use
+ * `tempDir()` from tests/tmp.ts, which does the same thing.
+ */
+{
+  const created = new Set();
+  const tmpRoot = fs.realpathSync(os.tmpdir());
+  const track = (dir) => {
+    if (typeof dir === "string" && path.basename(dir).startsWith("henry-")) created.add(dir);
+    return dir;
+  };
+  const owned = (dir) => {
+    const real = path.resolve(dir);
+    return path.dirname(real) === tmpRoot || path.dirname(real) === path.resolve(os.tmpdir());
+  };
+  const origSync = fs.mkdtempSync;
+  fs.mkdtempSync = function (prefix, ...rest) {
+    const dir = origSync.call(fs, prefix, ...rest);
+    return owned(dir) ? track(dir) : dir;
+  };
+  const origAsync = fs.promises.mkdtemp;
+  fs.promises.mkdtemp = async function (prefix, ...rest) {
+    const dir = await origAsync.call(fs.promises, prefix, ...rest);
+    return owned(dir) ? track(dir) : dir;
+  };
+  process.on("exit", () => {
+    for (const dir of created) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // best effort
+      }
+    }
+  });
+}
+
 if (!process.env.HENRY_DATA_DIR && !process.env.LAVU_DATA_DIR) {
   process.env.HENRY_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "henry-test-data-"));
 }

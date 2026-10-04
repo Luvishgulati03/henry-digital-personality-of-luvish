@@ -9,9 +9,10 @@ import { MailWatchService, type MailWatchNotifier } from "../src/mailwatch/servi
 import { parseAppLine, reconcileSubmittedApplications, recordTrackerEvent, updateTracker, trackerSummary, trackerDigest, renderMarkdown } from "../src/mailwatch/tracker.ts";
 import type { ProviderRunner } from "../src/providers/runner.ts";
 import type { RunResult } from "../src/types.ts";
+import { tempDir } from "./tmp.ts";
 
 async function setup(): Promise<{ config: ReturnType<typeof loadConfig>; activity: ActivityLog }> {
-  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-jobtracker-"));
+  const rootDir = tempDir("henry-jobtracker-");
   const config = loadConfig(rootDir);
   const activity = new ActivityLog(config.activityPath);
   await activity.init();

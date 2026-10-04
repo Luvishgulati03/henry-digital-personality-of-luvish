@@ -208,7 +208,7 @@ export function loadConfig(rootDir = defaultRoot): HenryConfig {
     port: Number(env("PORT") || 7337),
     dashboardToken: env("DASHBOARD_TOKEN") || undefined,
     allowRemoteDashboard: bool(env("ALLOW_REMOTE_DASHBOARD"), false),
-    provider: env("PROVIDER") === "claude" ? "claude" : "codex",
+    provider: env("PROVIDER") === "codex" ? "codex" : "claude",
     // Keep the model policy inside Henry instead of inheriting an operator's global
     // Codex setting. Luvish's orchestration contract: Sol coordinates ordinary
     // work, a cheaper 5.5 worker handles t0 tasks, and Luna gets the hard t2 work.

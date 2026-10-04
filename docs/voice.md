@@ -104,7 +104,7 @@ first.
 
 1. **Read-only sandbox (default).** Unless `voice.allowWrites` is on, every voice turn runs
    with `readOnly: true`, the same mode Luna research uses.
-   - Codex: `codex exec --sandbox read-only` (resumed sessions use `-c sandbox_mode="read-only"`).
+   - Codex (optional failover): `codex exec --sandbox read-only` (resumed sessions use `-c sandbox_mode="read-only"`).
      Shell commands cannot write files, and the sandbox also blocks network sockets, including
      loopback, so a voice turn cannot `curl` the dashboard at `127.0.0.1:7337`. Codex's built-in
      web search still works, because it runs outside the shell sandbox.

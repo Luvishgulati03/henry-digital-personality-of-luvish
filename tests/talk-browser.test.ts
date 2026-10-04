@@ -280,7 +280,7 @@ test("real dashboard: chat Talk overlay opens /talk embedded, closes to about:bl
   const os = await import("node:os");
   const path = await import("node:path");
   const nodeFs = await import("node:fs");
-  const root = nodeFs.mkdtempSync(path.join(os.tmpdir(), "henry-talk-overlay-"));
+  const root = (await import("./tmp.ts")).tempDir("henry-talk-overlay-");
   nodeFs.cpSync(path.join(process.cwd(), "workflows"), path.join(root, "workflows"), { recursive: true });
   const runtime = await HenryRuntime.create(root);
   runtime.config.port = 0;

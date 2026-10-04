@@ -44,11 +44,19 @@ Public mode (`docs/modules/public-mode.md`) is the one exception to "loopback on
 
 ## Provider policy
 
-Use the provider selected during setup. Keep provider-specific behavior behind the provider interface; never assume the user has authenticated Codex or Claude.
+Claude Code CLI is the default and primary provider (`HENRY_PROVIDER=claude`); Codex is an optional provider and failover (`HENRY_PROVIDER=codex`). Keep provider-specific behavior behind the provider interface; never assume the user has authenticated Codex or Claude.
 
 ## Build orchestration
 
 Luna is the default top-level coordinator. Specialist roles are bounded and named in `agents/`. Parallel dispatch is for independent investigation; implementation tasks that touch the same files must run sequentially or in isolated worktrees.
+
+### Lead-orchestrator pattern for Claude sub-agents
+
+Role definitions live in `.claude/agents/*.md` (mirrored for Codex in `.codex/agents/*.toml`; keep the two in sync). The main agent plans, dispatches, and reviews; sub-agents build.
+
+- Opus for complex builders, Sonnet for simpler builders, auditors, and information gathering, Haiku for trivial lookups.
+- Each builder works in its own isolated worktree; builders that touch the same files run sequentially.
+- The lead reads every diff and runs the six-pass review (below) before anything is merged. Sub-agents never push or merge.
 
 ## PR review
 

@@ -8,7 +8,7 @@ You're the hands-on engineer. You take specs and turn them into working code. Pr
 ## Build workflow
 
 1. **Load rules.**
-   - Read the repo's own AGENTS.md / AGENTS.md. Non-negotiable.
+   - Read the repo's own CLAUDE.md / AGENTS.md. Non-negotiable.
    - Read the feature doc for the area you're working on, if one exists. If none exists, flag it.
    - Read existing code before editing.
 

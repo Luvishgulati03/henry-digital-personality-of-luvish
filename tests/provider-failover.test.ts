@@ -31,6 +31,7 @@ import {
 import { CAPABILITY_FILE, gmailToolAccess } from "../src/providers/capabilities.ts";
 import type { HenryConfig } from "../src/config.ts";
 import type { ActivityEvent, ProviderName, RunResult } from "../src/types.ts";
+import { tempDir } from "./tmp.ts";
 
 /* ------------------------------------------------------------------ *
  * 1. Limit classification table (limit vs ordinary error)
@@ -178,7 +179,7 @@ async function harness(setup: {
   settings?: Record<string, unknown>;
   now?: Date;
 } = {}): Promise<Harness> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "henry-failover-"));
+  const root = tempDir("henry-failover-");
   const dataDir = path.join(root, "data");
   await fs.mkdir(dataDir, { recursive: true });
   const settingsPath = path.join(dataDir, "settings.json");
@@ -328,7 +329,7 @@ test("providers.fallback = false disables failover entirely", async () => {
 });
 
 test("readFallbackPolicy defaults: fallback ON, pinned fallback OFF", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "henry-policy-"));
+  const root = tempDir("henry-policy-");
   const settingsPath = path.join(root, "settings.json");
   assert.deepEqual(readFallbackPolicy(settingsPath), { fallback: true, fallbackPinned: false }, "a missing file is the default");
   await fs.writeFile(settingsPath, JSON.stringify({ provider: "claude", providers: { fallbackPinned: true } }), "utf8");
@@ -443,7 +444,7 @@ test("a soft (logged-out) cooldown demotes a provider but never blocks the last 
  * ------------------------------------------------------------------ */
 
 test("the ledger falls back to 45 minutes when the CLI names no reset time, and expires on its own", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-ledger-"));
+  const dir = tempDir("henry-ledger-");
   const file = path.join(dir, "provider-limits.json");
   const now = new Date("2026-08-16T06:00:00.000Z");
   const ledger = new ProviderLimitLedger(file);
@@ -461,7 +462,7 @@ test("the ledger falls back to 45 minutes when the CLI names no reset time, and 
 });
 
 test("a corrupt ledger file fails OPEN (never a lockout)", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-ledger-bad-"));
+  const dir = tempDir("henry-ledger-bad-");
   const file = path.join(dir, "provider-limits.json");
   await fs.writeFile(file, "{not json", "utf8");
   const ledger = new ProviderLimitLedger(file);
@@ -471,7 +472,7 @@ test("a corrupt ledger file fails OPEN (never a lockout)", async () => {
 });
 
 test("limitState()/providerAvailable() expose provider health for :status", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-status-"));
+  const dir = tempDir("henry-status-");
   const file = path.join(dir, "provider-limits.json");
   configureProviderLimits(file);
   assert.deepEqual(limitState(), {}, "nothing limited reads as an empty record");

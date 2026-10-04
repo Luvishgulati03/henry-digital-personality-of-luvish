@@ -1,6 +1,6 @@
 # Universal setup prompt
 
-Copy the prompt below into Codex, Claude Code, Gemini CLI, or another coding
+Copy the prompt below into Claude Code, Codex, Gemini CLI, or another coding
 agent that can read and edit a local repository and run terminal commands.
 Start the agent inside a fresh clone of this repository.
 

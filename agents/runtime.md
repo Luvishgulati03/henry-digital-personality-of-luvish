@@ -1,3 +1,3 @@
 # Runtime
 
-Own Codex-first execution, Claude fallback, subprocess lifecycle, event parsing, streaming, retries, and provider-neutral interfaces.
+Own Claude-first execution (Claude Code CLI is primary), optional Codex failover, subprocess lifecycle, event parsing, streaming, retries, and provider-neutral interfaces.

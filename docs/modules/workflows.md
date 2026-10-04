@@ -51,7 +51,7 @@ frontmatter controls its own runner:
 ```yaml
 runner:
   tier: t0 | t1 | t2         # optional; dispatch tier (see docs/architecture.md §4)
-  provider: codex | claude   # optional
+  provider: claude | codex   # optional; defaults to the configured provider
   timeoutMs: 900000          # optional; per-run wall-clock envelope
 outputs:
   - type: docs

@@ -17,6 +17,7 @@ import {
 } from "../src/social/tweets.ts";
 import type { ProviderRunner } from "../src/providers/runner.ts";
 import type { HenryMemory } from "../src/memory/engram.ts";
+import { tempDir } from "./tmp.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -33,7 +34,7 @@ const TOPIC: TweetTopic = {
 const GOOD_DRAFT = "The Rust compiler got 30% faster, which means I now have 30% less time to make tea while it builds. Progress has a cost.";
 
 function tempConfig(): HenryConfig {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "henry-tweets-"));
+  const root = tempDir("henry-tweets-");
   const config = loadConfig(root);
   fs.writeFileSync(path.join(root, "personality.md"), "# Voice\n\nDry, builder-minded, allergic to hype.\n");
   return config;
