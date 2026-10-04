@@ -172,7 +172,7 @@ matters, in order:
 
 | Key | Status | Notes |
 | --- | --- | --- |
-| `HENRY_PROVIDER` | **set this** | `codex` or `claude` — whichever your user actually has. Step 5 decides it. |
+| `HENRY_PROVIDER` | **set this** | `claude` (default, primary) or `codex` (optional failover) — whichever your user actually has. Step 5 decides it. |
 | `HENRY_PORT`, `HENRY_HOST` | default `7337` / `127.0.0.1` | Loopback only. Change the port if 7337 is taken. |
 | `HENRY_ALLOW_REMOTE_DASHBOARD`, `HENRY_DASHBOARD_TOKEN` | leave off | Remote access is off by design. Both are required together to change that. |
 | `HENRY_REQUIRE_OUTBOUND_APPROVAL` | leave `true` | The outbound gate. Do not turn this off during setup. |
@@ -216,7 +216,7 @@ want on? Do not guess a name.
 ### Step 5 — Provider auth (the step that actually matters)
 
 Henry does not call a metered API. It drives a **subscription CLI** —
-Claude Code or Codex — and your user may well have only one of them.
+Claude Code (primary) or Codex (optional failover) — and your user may well have only one of them.
 Detect what is actually installed:
 
 ```bash
@@ -262,7 +262,7 @@ is a provider CLI, and there is no free path around it. Everything else
 
 ```bash
 npm link                    # if you have not yet — see step 6
-henry provider claude       # or: henry provider codex
+henry provider claude       # default; or: henry provider codex
 ```
 
 **Expect:** `{ "provider": "claude" }` (or `codex`). This writes
@@ -297,7 +297,7 @@ npm link
 
 ```bash
 which henry     # → a path inside your npm global bin
-henry provider  # → {"provider": "codex"} or {"provider": "claude"}
+henry provider  # → {"provider": "claude"} or {"provider": "codex"}
 ```
 
 `henry` works from any directory: `.env` is loaded relative to the repo
@@ -382,7 +382,7 @@ set up what your user asks for.
 | **PDF ingestion** | `brew install poppler` (macOS) or your distro's poppler package | Lets `knowledge add` read PDFs. Without `pdftotext` on PATH, PDFs are skipped — the run does not abort. |
 | **Local NER scrub** | `brew install ollama`, then `ollama pull llama3.2:3b`, then set `local.ollama.ner: true` in `data/settings.json` | A deeper name-scrub pass that runs on-device instead of costing a metered provider call. Fits an 8GB M1 Air. |
 | **Browser automation** | `npx playwright install chromium` | Needed by the jobs pipeline and resume/cover-letter PDF rendering. |
-| **Gmail** | Gmail connector enabled in Codex | Inbox reading, drafting, and separately approved sends. |
+| **Gmail** | Gmail connector enabled in the provider CLI | Inbox reading, drafting, and separately approved sends. |
 | **Jobs pipeline** | A real `resume.md` and `application-profile.md` (both gitignored) | Job scout, tailored resume + cover letter, application tracking. |
 | **Scheduled work** | `henry schedule daemon`, or `henry schedule install` to generate launchd/cron files | Nightly memory consolidation, inbox polling, digests. Review the generated files before installing them. |
 | **Public mode** | `brew install cloudflared`, `henry tunnel setup henry.your-domain.com`, publish the public knowledge pack, optionally `henry admin password`, then `henry start --public` | A public link with a landing page: pack-only chat and voice faces for visitors, and an optional password sign-in for the owner. Read the risk note first: [`docs/modules/public-mode.md`](docs/modules/public-mode.md). |
@@ -427,7 +427,7 @@ unless they asked.
 # 0. clone somewhere NOT synced by iCloud/Dropbox (~/dev/henry is fine)
 node -v                                   # need 22+
 npm install
-cp .env.example .env                      # set HENRY_PROVIDER=codex|claude
+cp .env.example .env                      # set HENRY_PROVIDER=claude|codex
 cp soul.example.md soul.md && cp personality.example.md personality.md
 claude auth status || codex login status  # whichever you have; log in if not
 npm link                                  # puts `henry` on PATH
@@ -436,7 +436,7 @@ henry status                              # JSON readout = you're up
 henry repl                                # chat + dashboard on 127.0.0.1:7337
 ```
 
-Only one of `claude` / `codex` needed. No provider CLI at all → install
+Only one of `claude` (primary) / `codex` (optional failover) is needed. No provider CLI at all → install
 one you have a subscription for: `npm install -g @anthropic-ai/claude-code`
 or `npm install -g @openai/codex`.
 

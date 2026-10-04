@@ -60,8 +60,8 @@ STEP 3 — Interview the user and select modules
   1. What should the agent be called, and what should it call you?
   2. Which capabilities do you want enabled? Show the module list below
      and let them pick any combination, including "just the kernel."
-  3. Which provider do you have a subscription for: Codex (OpenAI) or
-     Claude (Anthropic)? This repo drives both through subscription CLIs
+  3. Which provider do you have a subscription for: Claude (Anthropic,
+     the default and primary) or Codex (OpenAI, optional failover)? This repo drives both through subscription CLIs
      only — it never calls a paid per-token API for agent reasoning.
   4. For any module they picked that needs it (Gmail, jobs/career), ask
      for the file paths or credentials it needs (see the module list) —
@@ -71,11 +71,11 @@ STEP 3 — Interview the user and select modules
   Module list (kernel is always on; everything else is opt-in):
 
   - KERNEL (always on, no toggle): runtime, config, provider routing
-    (Codex/Claude via subscription CLI), Engram memory, the approval
+    (Claude primary, Codex optional failover, via subscription CLI), Engram memory, the approval
     store + outbound guardrail, the scheduler, the CLI/REPL, the local
     dashboard.
   - gmail — read inbox, generate replies, save Gmail drafts, and execute an
-    explicitly approved send through the owner's configured Codex Gmail
+    explicitly approved send through the owner's configured Gmail
     connector. No separate Henry OAuth credentials are used.
   - jobs / career — inspect job postings, tailor a resume + cover letter
     against a resume file, render application PDFs, fill forms in a

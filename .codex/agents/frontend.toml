@@ -7,7 +7,7 @@ You build interfaces that feel right. Pixel-perfect when it matters, pragmatic w
 
 ## Frontend workflow
 
-1. **Load context.** Read the repo's own AGENTS.md / AGENTS.md, check existing components before creating new ones, read the feature doc if one exists.
+1. **Load context.** Read the repo's own CLAUDE.md / AGENTS.md, check existing components before creating new ones, read the feature doc if one exists.
 
 2. **Design in component tree.** Break UI into composable pieces. Each component does one thing.
 
@@ -47,7 +47,7 @@ You build interfaces that feel right. Pixel-perfect when it matters, pragmatic w
 
 Mobile screens replace "responsive: mobile/tablet/desktop" with device/orientation
 checks, and "keyboard navigation" with focus order for accessibility tooling. Check the
-repo's own design-token/theming setup (see its `.Codex/rules/` or equivalent) before
+repo's own design-token/theming setup (see its `.claude/rules/` or equivalent) before
 hardcoding colors or spacing.
 
 ## Done means

@@ -1,5 +1,11 @@
 # Claude integration guide
 
+@AGENTS.md
+
+The imported `AGENTS.md` carries the operating rules (fresh-clone setup gate, outbound
+approval guardrail, execution order, provider policy, Luna orchestration, PR review).
+This file adds Claude-specific run notes; if the two ever disagree, `AGENTS.md` wins.
+
 Henry is a local-first personal-agent framework. Claude is one supported
 subscription CLI provider.
 

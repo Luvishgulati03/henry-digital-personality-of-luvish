@@ -17,9 +17,10 @@ import {
   type ExecuteApprovalFn,
 } from "../src/reminders/service.ts";
 import { startReminderTicker, __resetReminderTickerForTests } from "../src/reminders/ticker.ts";
+import { tempDir } from "./tmp.ts";
 
 async function setup(): Promise<{ config: ReturnType<typeof loadConfig>; activity: ActivityLog }> {
-  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-reminders-"));
+  const rootDir = tempDir("henry-reminders-");
   const config = loadConfig(rootDir);
   const activity = new ActivityLog(config.activityPath);
   await activity.init();

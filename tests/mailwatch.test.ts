@@ -9,9 +9,10 @@ import { MailWatchService, parseAlertLine, parseStructuredMailwatchResponse, typ
 import type { HenryMemory } from "../src/memory/engram.ts";
 import type { ProviderRunner } from "../src/providers/runner.ts";
 import type { RunResult } from "../src/types.ts";
+import { tempDir } from "./tmp.ts";
 
 async function setup(): Promise<{ config: ReturnType<typeof loadConfig>; activity: ActivityLog }> {
-  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-mailwatch-"));
+  const rootDir = tempDir("henry-mailwatch-");
   const config = loadConfig(rootDir);
   const activity = new ActivityLog(config.activityPath);
   await activity.init();

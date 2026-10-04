@@ -8,6 +8,7 @@ import { HenryMemory } from "../src/memory/engram.ts";
 import type { HenryConfig } from "../src/config.ts";
 import { loadConfig } from "../src/config.ts";
 import { readRecallTraces } from "../src/metrics/recall-metrics.ts";
+import { tempDir } from "./tmp.ts";
 
 function config(rootDir: string): HenryConfig {
   return {
@@ -19,7 +20,7 @@ function config(rootDir: string): HenryConfig {
 }
 
 test("Engram memory survives index and recalls a durable decision", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "henry-memory-"));
+  const root = tempDir("henry-memory-");
   const cfg = config(root);
   const activity = new ActivityLog(cfg.activityPath);
   await activity.init();

@@ -8,7 +8,16 @@ import type { RunResult } from "../src/types.ts";
 
 test("runtime draftreplies adapter stages thread identity and never sends", async () => {
   const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "henry-runtime-gmail-threading-"));
-  const runtime = await HenryRuntime.create(rootDir);
+  // This test exercises the Codex (Gmail connector) draft path; the default provider is Claude.
+  const priorProvider = process.env.HENRY_PROVIDER;
+  process.env.HENRY_PROVIDER = "codex";
+  let runtime: HenryRuntime;
+  try {
+    runtime = await HenryRuntime.create(rootDir);
+  } finally {
+    if (priorProvider === undefined) delete process.env.HENRY_PROVIDER;
+    else process.env.HENRY_PROVIDER = priorProvider;
+  }
   try {
     const response = [
       "DRAFT_BEGIN",

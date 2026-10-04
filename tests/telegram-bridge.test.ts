@@ -13,6 +13,7 @@ import {
   TelegramBridge, bridgeEnabled, chunkTelegramText, terminalOnlyReason,
   BRIDGE_MAX_PENDING, TELEGRAM_MAX_CHARS,
 } from "../src/telegram/bridge.ts";
+import { tempDir } from "./tmp.ts";
 
 const LUVISH_CHAT = "12345";
 const STANDUP_CHAT = "-100777";
@@ -20,7 +21,7 @@ const FOREIGN_CHAT = "999888";
 const FOREIGN_TEXT = "hello henry, i am a stranger with a secret";
 
 function tempConfig(overrides: Partial<HenryConfig> = {}): HenryConfig {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "henry-tgbridge-"));
+  const root = tempDir("henry-tgbridge-");
   const config = loadConfig(root);
   // Test doubles ONLY — never the real .env values, so no test can touch the live bot.
   config.telegramBotToken = "test-token";
