@@ -155,8 +155,10 @@ npm install
 
 **Expect:** a clean install, no `ERR!` lines.
 
-**Note:** `engram-memory` (the memory engine) is pinned to an upstream Git
-repository, so npm shells out to `git` and needs network access to github.com.
+**Note:** `engram-memory` is pinned to the public
+[`improved-engram`](https://github.com/Luvishgulati03/improved-engram) repository
+as a commit-pinned HTTPS tarball, so npm needs network access to
+`codeload.github.com` but does not need Git or SSH for this dependency.
 If install stops there, see
 [§3](#3-troubleshooting).
 
@@ -462,10 +464,11 @@ matched your platform, so it tried to compile. macOS:
 `xcode-select --install`, then `rm -rf node_modules && npm install`.
 Linux: install `build-essential` and `python3`.
 
-**`npm install` fails on `engram-memory`.** It installs from a pinned GitHub
-repository, so npm needs `git` on PATH and network access to github.com. If
-the pinned repository is unavailable, installation will fail before Henry
-starts. This is an access/network problem rather than a Henry runtime problem.
+**`npm install` fails on `engram-memory`.** It installs from a pinned public
+GitHub commit tarball. Check that `codeload.github.com` is reachable and
+`https://github.com/Luvishgulati03/improved-engram` is public.
+Windows also needs a working Node.js toolchain for `better-sqlite3` if a
+prebuilt binary is unavailable.
 
 **`Port 7337 is already in use` / `EADDRINUSE`.** Another Henry (a REPL,
 a dashboard, or the schedule daemon) already holds it — they all serve
