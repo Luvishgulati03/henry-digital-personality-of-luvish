@@ -196,6 +196,21 @@ test("agent.run: a voice turn is read-only by default, writable only with allowW
   } finally { runtime.close(); }
 });
 
+test("private voice does not create an episodic memory or an emotion-classifier run", async () => {
+  const runtime = await HenryRuntime.create(tmpRoot());
+  let calls = 0;
+  (runtime.agent.providerRunner as unknown as { run: unknown }).run = async () => {
+    calls++;
+    return { runId: randomUUID(), provider: "codex", response: "Private answer", exitCode: 0, durationMs: 1, events: [] } satisfies RunResult;
+  };
+  try {
+    await runtime.agent.run("Please explain this private question in detail", { voice: { privateMode: true } });
+    await runtime.agent.flushMemoryCaptures();
+    assert.equal(calls, 1);
+    assert.equal(runtime.memory.engine.stats().count, 0);
+  } finally { runtime.close(); }
+});
+
 /** agent.run through the REAL ProviderRunner with only the spawn stubbed: the argv a voice turn gets. */
 async function voiceArgv(provider: ProviderName, voice?: { privateMode: boolean; allowWrites?: boolean }): Promise<string[]> {
   const runtime = await HenryRuntime.create(tmpRoot());
@@ -209,7 +224,8 @@ async function voiceArgv(provider: ProviderName, voice?: { privateMode: boolean;
     await runtime.agent.run("summarise the latest research on local speech models", voice ? { voice } : {});
     await runtime.agent.flushMemoryCaptures();
   } finally { runtime.close(); }
-  assert.equal(attempts.length, 1);
+  assert.equal(attempts.length, 2, "the second isolated provider attempt tags the captured exchange");
+  if (provider === "codex") assert.ok(attempts[1].includes("gpt-5.6-luna"), "classifier uses its supported lightweight model");
   return attempts[0];
 }
 

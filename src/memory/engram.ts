@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { Engram } from "engram-memory";
-import type { GraphExport, RecallResult } from "engram-memory";
+import { Engram, isKnownEmotion, tagMemories } from "engram-memory";
+import type { GraphExport, RecallResult, LLMProvider } from "engram-memory";
 import type { HenryConfig } from "../config.ts";
 import type { ActivityLog } from "../activity.ts";
 import { LocalEmbeddingProvider } from "../embeddings.ts";
@@ -11,6 +11,78 @@ import { hashQuery, planContextInjection, recordRecallEvent, recordRecallTrace }
 export class HenryMemory {
   readonly engine: Engram;
   private readonly embeddingMarkerPath: string;
+
+  /** The Markdown file is authoritative. Classification only changes metadata, never the exchange. */
+  async captureExchange(content: string, runId: string, provider: string): Promise<{ id: string; source: string }> {
+    const now = new Date();
+    const source = `captured/${now.toISOString().slice(0, 10)}/${runId}.md`;
+    const absolute = path.join(this.config.memoryDir, source);
+    await fs.mkdir(path.dirname(absolute), { recursive: true, mode: 0o700 });
+    const metadata = { runId, provider, emotion: "neutral", emotionIntensity: 0, emotionStatus: "unclassified" };
+    const frontmatter = ["---", `title: ${JSON.stringify(content.slice(0, 80))}`, `created_at: ${now.toISOString()}`,
+      "tier: episodic", "importance: 5", ...Object.entries(metadata).map(([key, value]) => `${key}: ${JSON.stringify(value)}`), "---", ""].join("\n");
+    await fs.writeFile(absolute, `${frontmatter}${content.trim()}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    // Match Engram's directory-ingest id, preventing a duplicate on restart/reindex.
+    const id = source.toLowerCase().replace(/\.[a-z0-9]+$/i, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120);
+    await this.engine.add({ id, content: content.trim(), source, tier: "episodic", importance: 5,
+      metadata: { ...metadata, _file: source, _chunkIndex: 0, _chunkStrategy: "file" }, createdAt: now.getTime() });
+    await this.activity.record("memory.saved", `Saved memory ${id}`, { id, source });
+    return { id, source };
+  }
+
+  async classifyExchange(id: string, source: string, userText: string, llm: LLMProvider): Promise<void> {
+    const [tags] = await tagMemories(llm, [userText], { agentName: "Henry" });
+    if (!tags || tags.llmFailed) return;
+    const emotion = isKnownEmotion(tags.emotion) ? tags.emotion : "neutral";
+    const intensity = emotion === "neutral" ? 0 : Math.max(0, Math.min(1, tags.emotionIntensity));
+    await this.writeEmotion(id, source, emotion, intensity, "inferred");
+  }
+
+  async correctEmotion(id: string, emotion: string, intensity: number): Promise<void> {
+    const memory = this.engine.store.getById(id);
+    if (!memory?.source?.startsWith("captured/") || !memory.source.endsWith(".md")) throw new Error("Only captured exchanges can be corrected by id.");
+    const normalized = emotion.trim().toLowerCase();
+    if (!isKnownEmotion(normalized)) throw new Error(`Unknown emotion: ${emotion}`);
+    if (!Number.isFinite(intensity) || intensity < 0 || intensity > 1) throw new Error("Intensity must be between 0 and 1.");
+    await this.writeEmotion(id, memory.source, normalized, normalized === "neutral" ? 0 : intensity, "corrected");
+  }
+
+  private async writeEmotion(id: string, source: string, emotion: string, intensity: number, status: "inferred" | "corrected"): Promise<void> {
+    const absolute = path.resolve(this.config.memoryDir, source);
+    if (!absolute.startsWith(`${path.resolve(this.config.capturedMemoryDir)}${path.sep}`)) throw new Error("Emotion source must stay inside captured memory.");
+    const original = await fs.readFile(absolute, "utf8");
+    if (!/^emotionStatus: /m.test(original)) throw new Error(`Cannot annotate missing emotion fields in ${source}`);
+    if (status === "inferred" && /^emotionStatus: "corrected"$/m.test(original)) return;
+    const updated = original.replace(/^emotion:.*$/m, `emotion: ${JSON.stringify(emotion)}`)
+      .replace(/^emotionIntensity:.*$/m, `emotionIntensity: ${intensity}`)
+      .replace(/^emotionStatus:.*$/m, `emotionStatus: ${JSON.stringify(status)}`);
+    const temporary = `${absolute}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    await fs.writeFile(temporary, updated, { encoding: "utf8", mode: 0o600 });
+    await fs.rename(temporary, absolute);
+    const existing = this.engine.store.getById(id);
+    if (existing) this.engine.store.updateMetadata([{ id, metadata: { ...(existing.metadata ?? {}), emotion, emotionIntensity: intensity, emotionStatus: status }, tier: existing.tier, importance: existing.importance }]);
+  }
+
+  /** Files with an unfinished tag are the restart-safe queue; old daily archives are untouched. */
+  async pendingExchangeEmotions(limit = 8): Promise<Array<{ id: string; source: string; userText: string }>> {
+    const root = this.config.capturedMemoryDir;
+    const pending: Array<{ id: string; source: string; userText: string }> = [];
+    const dirs = (await fs.readdir(root, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory()).sort((a, b) => b.name.localeCompare(a.name));
+    for (const dir of dirs) {
+      for (const file of await fs.readdir(path.join(root, dir.name)).catch(() => [])) {
+        if (!file.endsWith(".md")) continue;
+        const source = `captured/${dir.name}/${file}`;
+        const content = await fs.readFile(path.join(root, dir.name, file), "utf8").catch(() => "");
+        if (!/^emotionStatus: "unclassified"$/m.test(content)) continue;
+        const userText = /Luvish asked: ([\s\S]*?)\n\nHenry answered:/.exec(content)?.[1]?.trim();
+        if (!userText) continue;
+        const id = source.toLowerCase().replace(/\.[a-z0-9]+$/i, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 120);
+        pending.push({ id, source, userText });
+        if (pending.length >= limit) return pending;
+      }
+    }
+    return pending;
+  }
 
   constructor(private readonly config: HenryConfig, private readonly activity: ActivityLog) {
     mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });

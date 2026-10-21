@@ -529,6 +529,7 @@ async function main(): Promise<void> {
       }
     } else if (command === "repl") {
       keepAlive = true;
+      await runtime.agent.resumePendingEmotions();
       startDashboardBeside(runtime);
       const pump = runtime.startTelegramPump();
       announceTelegramPump(pump);
@@ -565,6 +566,7 @@ async function main(): Promise<void> {
       process.exit(0);
     } else if (command === "dashboard") {
       keepAlive = true;
+      await runtime.agent.resumePendingEmotions();
       // The dashboard is also a long-lived Henry process. Arm the same single
       // Telegram pump here so `henry dashboard` does not leave the DM bridge
       // silently offline when no REPL is open. The pump owns one getUpdates
@@ -599,7 +601,12 @@ async function main(): Promise<void> {
       else if (sub === "index") print(await runtime.memory.index(args.includes("--fresh")));
       else if (sub === "graph") print(runtime.memory.graph());
       else if (sub === "dream") print(await runtime.memory.dream());
-      else throw new Error("Usage: henry memory search|remember|index|graph|dream");
+      else if (sub === "emotion" && args[2] === "set") {
+        if (!args[3] || !args[4] || args[5] === undefined) throw new Error("Usage: henry memory emotion set <memory-id> <emotion> <intensity-0-to-1>");
+        await runtime.memory.correctEmotion(args[3], args[4], Number(args[5]));
+        print({ id: args[3], emotion: args[4], intensity: Number(args[5]), status: "corrected" });
+      }
+      else throw new Error("Usage: henry memory search|remember|index|graph|dream|emotion set");
     } else if (command === "code" || command === "task") {
       const task = restAfter(command).filter((item) => !item.startsWith("--")).join(" ");
       if (!task) throw new Error("Usage: henry code <task> [--cwd /path/to/repository]");
